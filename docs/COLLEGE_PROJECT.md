@@ -1,6 +1,6 @@
 # CodeLens project notes
 
-CodeLens is a code review assistant for five languages. The basic workflow is the same for each language. Choose the language, paste code or select a file, then review any findings. Each finding shows the relevant source line, the rule that matched, and a possible fix.
+CodeLens is a code review assistant for six languages. The basic workflow is the same for each language. Choose the language, paste code or select a file, then review any findings. Each finding shows the relevant source line, the rule that matched, and a possible fix.
 
 For a demonstration, select Java and load the example. The method compares a variable to a string literal using `==`. The result explains reference equality and suggests a content comparison. Repeat with C++ to show a loop boundary warning. Use Python in the local app to explain how Ruff and Bandit add checks beyond the public rule set.
 

@@ -39,7 +39,7 @@ def ingest(name: str, data: bytes):
     if language_for(name):
         return {name: decode_source(data)}, []
     if not name.lower().endswith('.zip'):
-        raise ValueError('Upload Python, C++, Java, JavaScript, TypeScript, or a ZIP archive')
+        raise ValueError('Upload Python, C, C++, Java, JavaScript, TypeScript, or a ZIP archive')
     files, skipped, total = {}, [], 0
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:

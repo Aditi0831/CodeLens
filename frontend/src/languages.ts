@@ -16,7 +16,8 @@ export function checkSource(code: string, filename: string, language: Language):
     ({ id, pattern: new RegExp(pattern), category, severity, title, explanation, fix }));
   return code.split(/\r\n|\r|\n/).flatMap((line, index) => {
     const evidence = line.trim();
-    if (!evidence || /^(#|\/\/|\/\*|\*)/.test(evidence)) return [];
+    const comment = /^(\/\/|\/\*|\*(\s|\/|$))/.test(evidence) || (language === 'python' && evidence.startsWith('#'));
+    if (!evidence || comment) return [];
     return rules.filter(rule => rule.pattern.test(line)).map(rule => ({
       id: rule.id + '-' + (index + 1), path: filename, start_line: index + 1, end_line: index + 1,
       category: rule.category, severity: rule.severity, title: rule.title,

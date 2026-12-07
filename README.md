@@ -1,19 +1,20 @@
 # CodeLens
 
-CodeLens reviews Python, C++, Java, JavaScript, and TypeScript. Paste code or upload a source file, run a review, and open a finding to see its line, evidence, and suggested fix.
+CodeLens reviews Python, C, C++, Java, JavaScript, and TypeScript. Paste code or upload a source file, run a review, and open a finding to see its line, evidence, and suggested fix.
 
 [Open CodeLens](https://aditi0831.github.io/CodeLens/)
 
 | Feature | Public site | Local app |
 | --- | --- | --- |
 | Paste code or upload a UTF-8 source file | Yes | Yes |
-| Basic language rules | All five languages | C++, Java, JavaScript, TypeScript |
+| Basic language rules | All six languages | C, C++, Java, JavaScript, TypeScript |
+| In-browser AI: bug review, optimization, explanation, documentation | Yes, with WebGPU | |
 | Python Ruff, Bandit, and AST checks | | Yes |
 | Mixed-language ZIP uploads and saved history | | Yes |
 | AI review, explanations, documentation, tests, and suggested code | | With an installed Ollama model |
 | Download review JSON | Yes | Yes |
 
-The browser checks run on your device. The public site has no API server, so it does not store reviews or call an AI model. The basic rules look for a small set of patterns, such as Java string comparisons with a literal and TypeScript annotations that use `any`. Treat each finding as a suggestion to inspect. No result proves the code is correct.
+The browser checks run on your device. The public site has no API server, so it does not store reviews or upload your code. Its AI features run Qwen2.5-Coder 1.5B inside the browser with WebLLM. The model (about 1 GB) downloads once, needs a recent Chrome or Edge on a computer with a GPU, reads up to 6,000 characters, and can take a minute or more per answer on integrated graphics. It is a small model and can miss bugs or suggest wrong changes. The basic rules look for a small set of patterns, such as Java string comparisons with a literal and TypeScript annotations that use `any`. Treat each finding as a suggestion to inspect. No result proves the code is correct.
 
 ## Run the local app
 
