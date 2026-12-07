@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, BookOpen, Bug, Code2, Copy, Cpu, FileCode2, FileText, ListChecks, Play, Sparkles, Square, Upload, Zap } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { FindingCard } from './components';
@@ -32,7 +32,7 @@ export default function App() {
   const [path, setPath] = useState('');
   const [history, setHistory] = useState<Job[] | null>(null);
   const [aiTask, setAiTask] = useState<Task>('review');
-  const [ai, setAi] = useState<{ task: Task; text: string; truncated: boolean } | null>(null);
+  const [ai, setAi] = useState<{ task: Task; text: string; reason?: 'complete' | 'length' | 'repetition' } | null>(null);
   const [generating, setGenerating] = useState(false);
   const [loading, setLoading] = useState<{ fraction: number; text: string } | null>(null);
   const [ready, setReady] = useState(false);
@@ -43,6 +43,7 @@ export default function App() {
   const file = snapshot?.files.find(item => item.path === path);
   const artifact = job?.runs[0]?.artifacts[0];
   const lineCount = (file?.content ?? code).split(/\r\n|\r|\n/).length;
+  const highlighted = useMemo(() => highlight(file?.content ?? code, snapshot ? '' : language), [file?.content, code, snapshot, language]);
 
   function inspectFinding(item: Finding) {
     setSelected(selected === item.id ? '' : item.id);
@@ -106,11 +107,15 @@ export default function App() {
   async function runAi(task: Task) {
     if (code.length > MAX_AI_CHARS) throw new Error(`The browser model reads up to ${MAX_AI_CHARS.toLocaleString()} characters. Paste a smaller part of the file.`);
     if (!ready) await enableModel();
-    setAi({ task, text: '', truncated: false });
+    setAi({ task, text: '' });
     setGenerating(true);
     try {
-      const truncated = await generate(task, languages[language].label, code, checkSource(code, filename, language), text => setAi({ task, text, truncated: false }));
-      setAi(current => current && { ...current, truncated });
+      const reason = await generate(task, languages[language].label, code, findings ?? [], text => setAi({ task, text }));
+      setAi(current => current && { ...current, reason });
+    } catch (error) {
+      setAi(null);
+      setReady(false);
+      throw error;
     } finally {
       setGenerating(false);
     }
@@ -151,8 +156,7 @@ export default function App() {
     reset();
     if (browserOnly) {
       if (aiTask === 'review') setFindings(checkSource(code, filename, language));
-      // Rule checks are instant. The bug review only uses AI once the model has been enabled.
-      if (aiTask !== 'review' || (ready && code.length <= MAX_AI_CHARS)) await runAi(aiTask);
+      else await runAi(aiTask);
       return;
     }
     const saved = snapshot ?? await post<{ id: string }>('/projects/' + (await project()).id + '/submissions', { path: filename, code });
@@ -246,7 +250,7 @@ export default function App() {
           <div className="code-area">
             <div className="gutter" ref={gutter} aria-hidden="true">{Array.from({length: lineCount}, (_, i) => i + 1).join('\n')}</div>
             <div className="code-layer">
-            <pre className="paint" ref={painted} aria-hidden="true">{highlight(file?.content ?? code, snapshot ? '' : language)}</pre>
+            <pre className="paint" ref={painted} aria-hidden="true">{highlighted}</pre>
             <textarea id="code" ref={editor} spellCheck={false} wrap="off" maxLength={100_000} readOnly={busy || Boolean(snapshot)}
               value={file?.content ?? code} placeholder="Paste your code here." onChange={event => { setCode(event.target.value); reset(); }}
               onScroll={event => {
@@ -301,12 +305,13 @@ export default function App() {
         </div>}
         {ai && <div className="artifact ai">
           <div className="row">
-            <h3><Sparkles size={15} aria-hidden="true" /> {tasks[ai.task].label}</h3>
+            <h3><Sparkles size={15} aria-hidden="true" /> {ai.task === 'review' ? 'Additional AI findings' : tasks[ai.task].label}</h3>
             {generating ? <button onClick={stopGeneration}><Square size={12} aria-hidden="true" />Stop</button>
               : <button onClick={() => void perform(() => copy(ai.text))}><Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy'}</button>}
           </div>
-          {ai.text ? <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{ai.text}</ReactMarkdown> : <p className="note">Reading your code…</p>}
-          {ai.truncated && <p className="note">The answer reached the length limit.</p>}
+          {ai.text ? (generating ? <p className="ai-stream">{ai.text}</p> : <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{ai.text}</ReactMarkdown>) : <p className="note">{generating ? 'Reading your code…' : 'No AI response.'}</p>}
+          {ai.reason === 'length' && <p className="note">The answer reached the length limit.</p>}
+          {ai.reason === 'repetition' && <p className="note">Stopped after the model began repeating itself.</p>}
           {!generating && <p className="note">AI answers can be wrong. Check them before changing code.</p>}
         </div>}
         {findings === null && !job && !ai && <div className="empty"><ListChecks size={32} aria-hidden="true" /><strong>Findings appear here</strong><p>{busy ? 'Review in progress.' : 'Run a review to see source evidence and suggested fixes.'}</p></div>}
@@ -317,6 +322,7 @@ export default function App() {
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
           onFeedback={verdict => void perform(() => feedback(item.id, verdict))} />)}
+        {browserOnly && aiTask === 'review' && findings !== null && !ai && <button disabled={busy} onClick={() => void perform(() => runAi('review'))}>Check for more bugs with AI</button>}
         {artifact && <div className="artifact">
           <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{artifact.markdown}</ReactMarkdown>
           {artifact.proposed_code && <><h3>Suggested code</h3><pre>{artifact.proposed_code}</pre>

@@ -82,3 +82,4 @@ pre { background:#0a0c16; border:1px solid var(--line); padding:11px; overflow:a
 .ai > h3,.ai h3 { margin-top:10px; } .ai .row h3 { margin:0; }
 @media(max-width:900px) { main { padding-inline:18px; } .workspace { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:520px) { main { padding-inline:10px; } section { padding:12px; } .code-area { height:300px; } .tasks { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.ai-stream { white-space: pre-wrap; overflow-wrap: anywhere; }

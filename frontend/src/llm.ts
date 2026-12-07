@@ -7,7 +7,7 @@ export const MAX_AI_CHARS = 6000;
 export const tasks = {
   review: {
     label: 'Find bugs',
-    prompt: 'Find the bugs in this code. First trace it: for every loop write the first and last value of the loop variable and whether each array access stays in bounds, and check what happens with empty, null or zero input. Then under the heading "Bugs" list each problem with its line number and the corrected line.',
+    prompt: 'Report up to three distinct, actionable bugs. Use one bullet per bug with its line number, consequence and a short fix. Report each issue once. If there are no additional bugs, say so in one sentence.',
   },
   optimize: {
     label: 'Optimize',
@@ -31,13 +31,11 @@ export function buildMessages(task: Task, language: string, code: string, hints:
     ? code.split(/\r\n|\r|\n/).map((line, index) => `${index + 1}| ${line}`).join('\n')
     : code;
   const source = `Language: ${language}\n\n\`\`\`\n${numbered}\n\`\`\``;
-  const problems = hints.slice(0, 10)
-    .map(hint => `- Line ${hint.start_line}: ${hint.title}. ${hint.explanation}`)
+  const problems = hints.slice(0, 8)
+    .map(hint => `- Line ${hint.start_line}: ${hint.title}`)
     .join('\n');
-  // A small model often calls unsafe code correct. When the rule checks found something,
-  // ask it to explain those problems instead of asking whether there are any.
   const request = task === 'review' && hints.length
-    ? `${source}\n\nThis code is NOT correct. A static analyzer confirmed these problems:\n${problems}\n\nFor each problem write a short heading with the line number, explain how it fails, and give the corrected code. Then add any other bug you see.`
+    ? `${tasks[task].prompt}\n\n${source}\n\nThe interface already lists these rule findings. Skip them:\n${problems}`
     : `${tasks[task].prompt}\n\n${source}`;
   return [
     {
@@ -50,6 +48,8 @@ export function buildMessages(task: Task, language: string, code: string, hints:
 
 type Adapter = { features: Set<string> };
 let engine: Promise<WebWorkerMLCEngine> | undefined;
+let activeWorker: Worker | undefined;
+const REVIEW_TIMEOUT_MS = 45_000;
 
 async function create(onProgress: (fraction: number, text: string) => void) {
   const gpu = (navigator as { gpu?: { requestAdapter(): Promise<Adapter | null> } }).gpu;
@@ -58,6 +58,7 @@ async function create(onProgress: (fraction: number, text: string) => void) {
   const precision = adapter.features.has('shader-f16') ? 'q4f16_1' : 'q4f32_1';
   const { CreateWebWorkerMLCEngine } = await import('@mlc-ai/web-llm');
   const worker = new Worker(new URL('./llm.worker.ts', import.meta.url), { type: 'module' });
+  activeWorker = worker;
   try {
     return await CreateWebWorkerMLCEngine(worker, `Qwen2.5-Coder-1.5B-Instruct-${precision}-MLC`, {
       initProgressCallback: report => onProgress(report.progress, report.text),
@@ -76,23 +77,87 @@ export function loadModel(onProgress: (fraction: number, text: string) => void) 
   return engine;
 }
 
-/** Streams the answer into onText. Returns true when the answer hit the length limit. */
-export async function generate(task: Task, language: string, code: string, hints: Hint[], onText: (text: string) => void) {
-  const model = await loadModel(() => {});
+/** Find a short word sequence repeated three times at the end of the stream. */
+export function repeatedTailStart(text: string): number | undefined {
+  const words = Array.from(text.matchAll(/\S+/g)).slice(-72);
+  const normalized = words.map(word => word[0].toLowerCase().replace(/^\d+[.)]$/, '#'));
+  for (let length = 5; length <= Math.min(24, Math.floor(words.length / 3)); length++) {
+    const end = words.length;
+    const start = end - length * 3;
+    const first = normalized.slice(start, start + length).join(' ');
+    if (first === normalized.slice(start + length, end - length).join(' ') &&
+        first === normalized.slice(end - length).join(' ')) {
+      return words[start + length].index;
+    }
+  }
+}
+
+export function uniqueReviewLines(text: string): string {
+  const seen = new Set<string>();
+  return text.split('\n').filter(line => {
+    const key = line.trim().replace(/^(?:[-*]|\d+[.)])\s+/, '').replace(/[*`]/g, '').toLowerCase();
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).join('\n').trim();
+}
+
+/** Streams a bounded answer. The return value explains why it ended. */
+async function streamAnswer(model: WebWorkerMLCEngine, task: Task, language: string, code: string, hints: Hint[], onText: (text: string) => void) {
   const stream = await model.chat.completions.create({
     messages: buildMessages(task, language, code, hints),
     temperature: 0.2,
-    max_tokens: 1500,
+    max_tokens: task === 'review' ? 160 : 900,
+    repetition_penalty: 1.12,
     stream: true,
   });
   let text = '';
-  let truncated = false;
+  let reason: 'complete' | 'length' | 'repetition' = 'complete';
+  let lastUpdate = 0;
   for await (const chunk of stream) {
     text += chunk.choices[0]?.delta.content ?? '';
-    if (chunk.choices[0]?.finish_reason === 'length') truncated = true;
-    onText(text);
+    if (chunk.choices[0]?.finish_reason === 'length') reason = 'length';
+    const repeat = repeatedTailStart(text);
+    if (repeat !== undefined) {
+      text = text.slice(0, repeat).trimEnd();
+      reason = 'repetition';
+      model.interruptGenerate();
+      break;
+    }
+    const now = performance.now();
+    if (task !== 'review' && now - lastUpdate >= 120) {
+      onText(text);
+      lastUpdate = now;
+    }
   }
-  return truncated;
+  onText(task === 'review' ? uniqueReviewLines(text) : text);
+  return reason;
+}
+
+export async function generate(task: Task, language: string, code: string, hints: Hint[], onText: (text: string) => void) {
+  const model = await loadModel(() => {});
+  if (task !== 'review') return streamAnswer(model, task, language, code, hints, onText);
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      activeWorker?.terminate();
+      activeWorker = undefined;
+      engine = undefined;
+      reject(new Error('AI review timed out. Rule findings are still available. Try a shorter snippet for AI review.'));
+    }, REVIEW_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([
+      streamAnswer(model, task, language, code, hints, text => { if (!timedOut) onText(text); }),
+      deadline,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function stopGeneration() {
