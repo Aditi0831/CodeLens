@@ -1,4 +1,4 @@
-export const browserOnly = import.meta.env.MODE === 'pages';
+export const browserOnly = ['pages', 'render'].includes(import.meta.env.MODE);
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api' + path, {
