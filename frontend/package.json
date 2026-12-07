@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@lezer/python": "^1.1.21",
     "@mlc-ai/web-llm": "^0.2.89",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

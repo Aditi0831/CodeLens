@@ -305,7 +305,7 @@ export default function App() {
         </div>}
         {ai && <div className="artifact ai">
           <div className="row">
-            <h3><Sparkles size={15} aria-hidden="true" /> {ai.task === 'review' ? 'Additional AI findings' : tasks[ai.task].label}</h3>
+            <h3><Sparkles size={15} aria-hidden="true" /> {tasks[ai.task].label}</h3>
             {generating ? <button onClick={stopGeneration}><Square size={12} aria-hidden="true" />Stop</button>
               : <button onClick={() => void perform(() => copy(ai.text))}><Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy'}</button>}
           </div>
@@ -322,7 +322,7 @@ export default function App() {
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
           onFeedback={verdict => void perform(() => feedback(item.id, verdict))} />)}
-        {browserOnly && aiTask === 'review' && findings !== null && !ai && <button disabled={busy} onClick={() => void perform(() => runAi('review'))}>Check for more bugs with AI</button>}
+        {browserOnly && aiTask === 'review' && findings !== null && <p className="note">Bug findings come from the checks that ran. Other defects may require tests or manual review.</p>}
         {artifact && <div className="artifact">
           <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{artifact.markdown}</ReactMarkdown>
           {artifact.proposed_code && <><h3>Suggested code</h3><pre>{artifact.proposed_code}</pre>

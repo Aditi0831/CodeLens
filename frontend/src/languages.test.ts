@@ -9,7 +9,8 @@ it.each(languageOptions)('checks the %s example and reports real line evidence',
   expect(findings).not.toHaveLength(0);
   for (const finding of findings) {
     expect(code.split('\n')[finding.start_line - 1].trim()).toBe(finding.evidence);
-    expect(finding.sources).toEqual(['CodeLens rules']);
+    expect(finding.sources).toEqual([language === 'python' && finding.rule_id === 'PY001'
+      ? 'CodeLens Python syntax rules' : 'CodeLens rules']);
   }
 });
 
