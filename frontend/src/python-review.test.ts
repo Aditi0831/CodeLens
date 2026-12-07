@@ -28,12 +28,20 @@ const original = [
 
 describe('Python review evidence', () => {
   it('reports exactly four findings on the submitted example', () => {
-    expect(review(original).map(({rule_id, start_line, evidence}) => [rule_id, start_line, evidence])).toEqual([
+    const findings = review(original);
+    expect(findings.map(({rule_id, start_line, evidence}) => [rule_id, start_line, evidence])).toEqual([
       ['PY001', 1, 'def process_scores(new_score, scores=[]):'],
       ['PY003', 8, 'scores.remove(score)'],
       ['PY004', 12, 'for i in range(len(scores) + 1):'],
       ['PY005', 15, 'return total / len(scores)'],
     ]);
+    expect(new Set(findings.map(finding => finding.suggested_fix)).size).toBe(4);
+    expect(findings[1].suggested_fix).toContain('iterate over a copy');
+    expect(findings[2].explanation).toContain('range excludes its stop value');
+    expect(findings[2].explanation).toContain('any length');
+    expect(findings[3].explanation).toContain('ZeroDivisionError');
+    expect(findings[3].suggested_fix).toContain('before dividing');
+    expect(findings.every(finding => finding.verification_test)).toBe(true);
   });
 
   it('finds the same issues after renaming identifiers and removing comments', () => {
@@ -64,6 +72,7 @@ describe('Python review evidence', () => {
     ['known nonempty list', 'rows = [4, 5]\nprint(sum(rows)/len(rows))'],
     ['guarded short circuit', 'rows = []\nprint(rows and sum(rows)/len(rows))'],
     ['code inside a string or comment', '"""def fake(a=[]): pass"""\n# def fake(a=[]): pass'],
+    ['exception handler inside a string', 'example = """\nexcept:\n    pass\n"""'],
   ])('avoids false positives for %s', (_name, code) => {
     expect(ruleIds(code)).toEqual([]);
   });
@@ -71,5 +80,11 @@ describe('Python review evidence', () => {
   it('detects mutation through enumerate, typed nonempty defaults and an independent empty denominator', () => {
     expect(ruleIds('def go(items: list = [1]):\n    for i, item in enumerate(items):\n        items.pop(i)\n    values = []\n    return 1 / len(values)'))
       .toEqual(['PY001', 'PY003', 'PY005']);
+  });
+
+  it('reports an actual bare handler and recognizes a specific handler', () => {
+    const source = 'try:\n    read_file()\nexcept FileNotFoundError:\n    use_default()\nexcept:  # fallback\n    log_error()';
+    expect(review(source).map(({rule_id, start_line, category}) => [rule_id, start_line, category]))
+      .toEqual([['PY002', 5, 'maintainability']]);
   });
 });

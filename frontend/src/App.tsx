@@ -13,6 +13,8 @@ const filenames: Record<Language, string> = {
   javascript: 'main.js', typescript: 'main.ts',
 };
 const extensions = Object.values(languages).flatMap(item => item.extensions);
+const taskLabels = { review: { label: 'Find bugs' }, ...tasks };
+type ReviewTask = keyof typeof taskLabels;
 const taskIcons = { review: Bug, optimize: Zap, explain: BookOpen, document: FileText };
 const pending = (job: Job) => ['queued', 'running'].includes(job.status);
 
@@ -31,7 +33,7 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Submission | null>(null);
   const [path, setPath] = useState('');
   const [history, setHistory] = useState<Job[] | null>(null);
-  const [aiTask, setAiTask] = useState<Task>('review');
+  const [aiTask, setAiTask] = useState<ReviewTask>('review');
   const [ai, setAi] = useState<{ task: Task; text: string; reason?: 'complete' | 'length' | 'repetition' } | null>(null);
   const [generating, setGenerating] = useState(false);
   const [loading, setLoading] = useState<{ fraction: number; text: string } | null>(null);
@@ -110,7 +112,7 @@ export default function App() {
     setAi({ task, text: '' });
     setGenerating(true);
     try {
-      const reason = await generate(task, languages[language].label, code, findings ?? [], text => setAi({ task, text }));
+      const reason = await generate(task, languages[language].label, code, text => setAi({ task, text }));
       setAi(current => current && { ...current, reason });
     } catch (error) {
       setAi(null);
@@ -216,8 +218,8 @@ export default function App() {
       </header>
       <div className="intro">
         <p className="eyebrow"><Sparkles size={14} aria-hidden="true" /> Intelligent Code Review Assistant</p>
-        <h1>Review your code <em>with AI</em></h1>
-        <p>Find bugs, get optimizations, understand algorithms and generate documentation for Python, C, C++, Java, JavaScript and TypeScript.</p>
+        <h1>Review your <em>code</em></h1>
+        <p>Find bugs with source checks. Use the optional AI model to explore optimizations, explain code, or draft documentation.</p>
       </div>
       {error && <p className="notice" role="alert">{error}</p>}
       {history !== null && <section>
@@ -263,10 +265,10 @@ export default function App() {
         </div>
         {!!snapshot?.skipped.length && <p className="note">{snapshot.skipped.length} archive entries skipped.</p>}
         {browserOnly && <div className="tasks" role="group" aria-label="What should CodeLens do?">
-          {(Object.keys(tasks) as Task[]).map(item => {
+          {(Object.keys(taskLabels) as ReviewTask[]).map(item => {
             const Icon = taskIcons[item];
             return <button key={item} disabled={busy} aria-pressed={aiTask === item} onClick={() => setAiTask(item)}>
-              <Icon size={16} aria-hidden="true" />{tasks[item].label}</button>;
+              <Icon size={16} aria-hidden="true" />{taskLabels[item].label}</button>;
           })}
         </div>}
         <div className="row bottom">
@@ -294,7 +296,7 @@ export default function App() {
           {findings !== null && (job ? <a href={'/api/jobs/' + job.id + '/export'}>Download JSON</a> :
             <button onClick={exportJson}>Download JSON</button>)}
         </div>
-        {browserOnly && <div className="model-card">
+        {browserOnly && aiTask !== 'review' && <div className="model-card">
           <Cpu size={20} aria-hidden="true" />
           <div>
             <strong>{MODEL_NAME}</strong>
@@ -322,7 +324,7 @@ export default function App() {
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
           onFeedback={verdict => void perform(() => feedback(item.id, verdict))} />)}
-        {browserOnly && aiTask === 'review' && findings !== null && <p className="note">Bug findings come from the checks that ran. Other defects may require tests or manual review.</p>}
+        {browserOnly && aiTask === 'review' && findings !== null && <p className="note">Each finding shows the matched source and a targeted fix. Run your own tests to check behavior beyond these rules.</p>}
         {artifact && <div className="artifact">
           <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{artifact.markdown}</ReactMarkdown>
           {artifact.proposed_code && <><h3>Suggested code</h3><pre>{artifact.proposed_code}</pre>

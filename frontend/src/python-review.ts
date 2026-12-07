@@ -19,6 +19,19 @@ function* descendants(node: Node): Generator<Node> {
   }
 }
 
+/** Preserve source offsets and quoted hashes while dropping Python comment text. */
+export function pythonWithoutComments(source: string): string {
+  let clean = '';
+  let end = 0;
+  for (const node of descendants(parser.parse(source).topNode)) {
+    if (node.name !== 'Comment') continue;
+    clean += source.slice(end, node.from);
+    clean += source.slice(node.from, node.to).replace(/[^\r\n]/g, ' ');
+    end = node.to;
+  }
+  return clean + source.slice(end);
+}
+
 export function checkPython(source: string, path: string): Finding[] {
   const root = parser.parse(source).topNode;
   const read = (node: Node) => source.slice(node.from, node.to);
@@ -37,13 +50,14 @@ export function checkPython(source: string, path: string): Finding[] {
     return low + 1;
   };
   const output = new Map<string, Finding>();
-  const report = (node: Node, rule: string, title: string, explanation: string, fix: string, assumptions = '') => {
+  const report = (node: Node, rule: string, title: string, explanation: string, fix: string, assumptions = '', verification = '',
+    category: Finding['category'] = 'bug', severity: Finding['severity'] = 'medium') => {
     const line = lineAt(node.from);
     const id = rule + '-' + line;
     output.set(id, {
-      id, path, start_line: line, end_line: line, category: 'bug', severity: 'medium',
+      id, path, start_line: line, end_line: line, category, severity,
       title, explanation, evidence: lines[line - 1].trim(), suggested_fix: fix,
-      assumptions, verification_test: '', sources: ['CodeLens Python syntax rules'],
+      assumptions, verification_test: verification, sources: ['CodeLens Python syntax rules'],
       validation: 'evidence_matched', feedback: null, rule_id: rule,
     });
   };
@@ -75,6 +89,15 @@ export function checkPython(source: string, path: string): Finding[] {
   // A recovered parse is useful for editing, but unreliable for bug evidence.
   for (const node of descendants(root)) {
     if (node.type.isError) return [];
+    if (node.name === 'TryStatement') {
+      const clauses = parts(node);
+      for (const [index, clause] of clauses.entries()) {
+        if (clause.name !== 'except' || clauses[index + 1]?.name !== 'Body') continue;
+        report(clause, 'PY002', 'Bare exception handler',
+          'A bare except also catches KeyboardInterrupt and SystemExit.',
+          'Catch the specific exceptions this handler can recover from.', '', '', 'maintainability', 'low');
+      }
+    }
     if (node.name !== 'FunctionDefinition') continue;
     const parameters = node.getChild('ParamList');
     const body = node.getChild('Body');
@@ -90,7 +113,8 @@ export function checkPython(source: string, path: string): Finding[] {
         if (!mutable) continue;
         report(value, 'PY001', 'Mutable default argument',
           'Python evaluates this default once when the function is defined. Calls that omit it can share changes to the same object.',
-          'Use None as the default and create a fresh collection inside the function.');
+          'Use None as the default and create a fresh collection inside the function. Copy an explicitly supplied list if the caller should keep its original contents.',
+          '', 'Call the function twice without a collection and check that the second call cannot see changes made by the first.');
         const variable = previous.name === 'TypeDef' ? args[i - 2] : previous;
         if (variable?.name === 'VariableName' && read(value).replace(/\s/g, '') === '[]') {
           state.set(read(variable), {state: 'maybe', canEmpty: true});
@@ -124,8 +148,9 @@ export function checkPython(source: string, path: string): Finding[] {
       });
       if (mutation && !bodyNodes.some(node => ['BreakStatement', 'ReturnStatement', 'RaiseStatement'].includes(node.name))) report(mutation, 'PY003', 'Collection modified during iteration',
         'Removing elements shifts later items left while the iterator advances. This can skip an element.',
-        'Build a new filtered list, or iterate over a copy if you intend to mutate the original.',
-        'Applies when the iterated object is a list and the removal path runs.');
+        'Build a filtered list when keeping selected values. If you need to remove items from the original list, iterate over a copy of that list.',
+        'Applies when the iterated object is a list and the removal path runs.',
+        'Use two adjacent entries that should both be removed and check that neither remains.');
     }
 
     const bound = call(iterator, 'range');
@@ -145,9 +170,10 @@ export function checkPython(source: string, path: string): Finding[] {
     if (!access || bodyNodes.some(node => /^(Break|Continue|Return|Raise)Statement$/.test(node.name) ||
       (node.name === 'AssignStatement' && [index, sequence].includes(read(node.firstChild!))))) return;
     report(bound[0], 'PY004', 'Loop can index past the end',
-      'range excludes its stop value. Adding 1 makes the index reach len(' + sequence + '), which is outside the collection.',
-      'Use range(len(' + sequence + ')), iterate over the values directly, or use sum() when calculating a total.',
-      'Applies if the loop reaches the final iteration with the indexed collection unchanged.');
+      'range excludes its stop value. Adding 1 allows index len(' + sequence + '), which is out of bounds for a sequence of any length.',
+      'Use range(len(' + sequence + ')) if you need indexes. If the loop simply totals the values, use sum(' + sequence + ').',
+      'Applies if the loop reaches the final iteration with the indexed collection unchanged.',
+      'Check an empty collection and a nonempty collection. The loop should never attempt to read the element at index len(' + sequence + ').');
   }
 
   function truthGuard(node: Node | undefined): {name: string; nonempty: boolean} | undefined {
@@ -190,7 +216,8 @@ export function checkPython(source: string, path: string): Finding[] {
       if (fact && fact.state !== 'nonempty' && fact.canEmpty) {
         report(node, 'PY005', 'Division can use an empty collection',
           'If ' + name + ' is empty here, len(' + name + ') is zero and the operation raises ZeroDivisionError.',
-          'Check for an empty collection before dividing and return an explicit fallback or raise a clear error.');
+          'Check for an empty collection before dividing. Return a documented fallback or raise a clear error.',
+          '', 'Use input that leaves no items after filtering and check that the function handles the empty case.');
       }
     }
     for (const child of nodes) scanExpression(child, state);
@@ -286,5 +313,5 @@ export function checkPython(source: string, path: string): Finding[] {
   }
 
   for (const {body, state} of scopes) scanBody(body, state);
-  return [...output.values()];
+  return [...output.values()].sort((a, b) => a.start_line - b.start_line);
 }
