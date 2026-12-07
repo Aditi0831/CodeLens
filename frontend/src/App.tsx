@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Code2, FileCode2, ListChecks, Play, Upload } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { FindingCard } from './components';
 import { api, browserOnly, post } from './api';
@@ -27,8 +28,28 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Submission | null>(null);
   const [path, setPath] = useState('');
   const [history, setHistory] = useState<Job[] | null>(null);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const gutter = useRef<HTMLDivElement>(null);
   const file = snapshot?.files.find(item => item.path === path);
   const artifact = job?.runs[0]?.artifacts[0];
+  const lineCount = (file?.content ?? code).split(/\r\n|\r|\n/).length;
+
+  function inspectFinding(item: Finding) {
+    setSelected(selected === item.id ? '' : item.id);
+    if (item.validation === 'invalid_location') return;
+    if (snapshot) setPath(item.path);
+    requestAnimationFrame(() => {
+      const field = editor.current;
+      if (!field) return;
+      const lines = field.value.split('\n');
+      const start = lines.slice(0, item.start_line - 1).reduce((sum, line) => sum + line.length + 1, 0);
+      const end = lines.slice(item.start_line - 1, item.end_line).join('\n').length + start;
+      field.focus({ preventScroll: true });
+      field.setSelectionRange(start, end);
+      field.scrollTop = Math.max(0, item.start_line - 3) * 23;
+      if (gutter.current) gutter.current.scrollTop = field.scrollTop;
+    });
+  }
 
   useEffect(() => {
     if (!browserOnly) api<Models>('/models').then(setModels).catch((err: Error) => setError(err.message));
@@ -137,14 +158,20 @@ export default function App() {
 
   return (
     <main>
-      <header className="row">
-        <div><h1>CodeLens</h1><p>Review source code and see what to fix.</p></div>
+      <header className="row brand">
+        <div className="brand-name"><Code2 size={22} aria-hidden="true" /><span>CodeLens</span></div>
+        <div className="actions">
         {!browserOnly && <button disabled={busy} onClick={() => void perform(async () => {
           const result = await api<{ jobs: Job[] }>('/projects/' + (await project()).id);
           setHistory(result.jobs);
         })}>History</button>}
+        <a href="https://github.com/Aditi0831/CodeLens">GitHub <ArrowUpRight size={14} aria-hidden="true" /></a>
+        </div>
       </header>
-      {browserOnly && <p className="note">Basic checks run in your browser. Your code stays in this tab. Use the local app for AI explanations, documentation, and test suggestions.</p>}
+      <div className="intro">
+        <h1>Review your code</h1>
+        <p>Paste or upload source code, then inspect findings and suggested fixes.</p>
+      </div>
       {error && <p className="notice" role="alert">{error}</p>}
       {history !== null && <section>
         <div className="row"><h2>Review history</h2><button onClick={() => setHistory(null)}>Close</button></div>
@@ -153,15 +180,16 @@ export default function App() {
           {new Date(item.created_at).toLocaleString()} · {item.request.task} · {item.status}
         </button></p>)}
       </section>}
-      <section>
-        <div className="row">
+      <div className="workspace">
+      <section className="editor-panel" aria-label="Code input">
+        <div className="row toolbar">
           {snapshot ? <label>Source file<select value={path} onChange={event => setPath(event.target.value)}>
             {snapshot.files.map(item => <option key={item.path}>{item.path}</option>)}
           </select></label> : <label>Language<select disabled={busy} value={language} onChange={event => edit(code, event.target.value as Language)}>
             {languageOptions.map(item => <option key={item} value={item}>{languages[item].label}</option>)}
           </select></label>}
           <div className="actions">
-            <label className="upload">Upload file<input type="file" disabled={busy} aria-label="Upload file"
+            <label className="upload"><Upload size={15} aria-hidden="true" />Upload file<input type="file" disabled={busy} aria-label="Upload file"
               accept={[...extensions, ...(browserOnly ? [] : ['.zip'])].join(',')} onChange={event => {
                 const uploaded = event.target.files?.[0];
                 if (uploaded) void perform(() => upload(uploaded));
@@ -170,9 +198,15 @@ export default function App() {
             <button disabled={busy} onClick={() => edit(languages[language].sample)}>Load example</button>
           </div>
         </div>
-        <label className="source-label" htmlFor="code">Source code <span>{file?.path ?? filename}</span></label>
-        <textarea id="code" spellCheck={false} wrap="off" maxLength={100_000} readOnly={busy || Boolean(snapshot)}
-          value={file?.content ?? code} placeholder="Paste your code here." onChange={event => { setCode(event.target.value); reset(); }} />
+        <div className="editor">
+          <label className="source-label" htmlFor="code"><FileCode2 size={16} aria-hidden="true" /> Source code <span>{file?.path ?? filename}</span></label>
+          <div className="code-area">
+            <div className="gutter" ref={gutter} aria-hidden="true">{Array.from({length: lineCount}, (_, i) => i + 1).join('\n')}</div>
+            <textarea id="code" ref={editor} spellCheck={false} wrap="off" maxLength={100_000} readOnly={busy || Boolean(snapshot)}
+              value={file?.content ?? code} placeholder="Paste your code here." onChange={event => { setCode(event.target.value); reset(); }}
+              onScroll={event => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop; }} />
+          </div>
+        </div>
         {!!snapshot?.skipped.length && <p className="note">{snapshot.skipped.length} archive entries skipped.</p>}
         <div className="row bottom">
           {!browserOnly && <div className="actions">
@@ -187,22 +221,24 @@ export default function App() {
             </select></label>
             {snapshot && <button disabled={busy} onClick={() => edit('')}>New submission</button>}
           </div>}
+          <span className="note">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
           <button className="primary" disabled={busy || !(file?.content ?? code).trim() || (task !== 'review' && !model)}
-            onClick={() => void perform(review)}>{busy ? 'Working…' : task === 'review' ? 'Run review' : 'Generate'}</button>
+            onClick={() => void perform(review)}><Play size={15} aria-hidden="true" />{busy ? 'Working…' : task === 'review' ? 'Run review' : 'Generate'}</button>
         </div>
         {task !== 'review' && !model && <p className="note">Install and select an Ollama model for this task.</p>}
       </section>
-      {(findings !== null || job) && <section aria-label="Results">
-        <div className="row"><h2>Results</h2>
+      <section className="results-panel" aria-label="Results">
+        <div className="row"><h2>Results {findings !== null && <span className="count">{findings.length}</span>}</h2>
           {job && <span role="status">{job.status} · {job.stage}</span>}
           {findings !== null && (job ? <a href={'/api/jobs/' + job.id + '/export'}>Download JSON</a> :
             <button onClick={exportJson}>Download JSON</button>)}
         </div>
+        {findings === null && !job && <div className="empty"><ListChecks size={32} aria-hidden="true" /><strong>Findings appear here</strong><p>{busy ? 'Review in progress.' : 'Run a review to see source evidence and suggested fixes.'}</p></div>}
         {job?.errors.map(message => <p key={message} className="notice">{message}</p>)}
         {job?.runs[0] && !job.runs[0].coverage.complete && <p className="note">{job.runs[0].coverage.note}</p>}
         {findings?.length === 0 && !artifact && job?.status !== 'failed' && <p>No findings from the checks that ran.</p>}
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
-          onSelect={() => { setSelected(selected === item.id ? '' : item.id); if (snapshot && item.validation !== 'invalid_location') setPath(item.path); }}
+          onSelect={() => inspectFinding(item)}
           onFeedback={verdict => void perform(() => feedback(item.id, verdict))} />)}
         {artifact && <div className="artifact">
           <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{artifact.markdown}</ReactMarkdown>
@@ -210,8 +246,9 @@ export default function App() {
             <p>{artifact.syntax_valid === null ? 'Syntax was not checked.' : artifact.syntax_valid ? 'Python syntax check passed.' : 'Python syntax check failed.'}</p></>}
           <p>{artifact.warning}</p>
         </div>}
-      </section>}
-      <footer><a href="https://github.com/Aditi0831/CodeLens">Source on GitHub</a></footer>
+      </section>
+      </div>
+      {browserOnly && <footer>Basic checks run in this tab. AI features and ZIP uploads are available in the local app. <a href="https://github.com/Aditi0831/CodeLens#run-the-local-app">Local setup</a></footer>}
     </main>
   );
 }
