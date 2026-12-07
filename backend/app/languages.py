@@ -19,7 +19,7 @@ def basic_findings(path, content):
     if not language:
         return
     for number, line in enumerate(content.splitlines(), 1):
-        if not line.strip() or line.lstrip().startswith(('#', '//', '/*', '*')):
+        if not line.strip() or re.match(r'\s*(?://|/\*|\*(?:\s|/|$))', line) or language == 'python' and line.lstrip().startswith('#'):
             continue
         for rule, pattern, category, severity, title, explanation, fix in LANGUAGES[language]['rules']:
             if re.search(pattern, line):

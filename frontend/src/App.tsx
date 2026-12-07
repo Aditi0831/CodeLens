@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Code2, FileCode2, ListChecks, Play, Upload } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Bug, Code2, Copy, Cpu, FileCode2, FileText, ListChecks, Play, Sparkles, Square, Upload, Zap } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { FindingCard } from './components';
+import { highlight } from './highlight';
+import { generate, loadModel, MAX_AI_CHARS, MODEL_NAME, stopGeneration, tasks, type Task } from './llm';
 import { api, browserOnly, post } from './api';
 import { checkSource, detectLanguage, languageOptions, languages, type Language } from './languages';
 import type { Finding, Job, Models, Project, Submission } from './types';
 
 const filenames: Record<Language, string> = {
-  python: 'main.py', cpp: 'main.cpp', java: 'Example.java',
+  python: 'main.py', c: 'main.c', cpp: 'main.cpp', java: 'Example.java',
   javascript: 'main.js', typescript: 'main.ts',
 };
 const extensions = Object.values(languages).flatMap(item => item.extensions);
+const taskIcons = { review: Bug, optimize: Zap, explain: BookOpen, document: FileText };
 const pending = (job: Job) => ['queued', 'running'].includes(job.status);
 
 export default function App() {
@@ -28,6 +31,13 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Submission | null>(null);
   const [path, setPath] = useState('');
   const [history, setHistory] = useState<Job[] | null>(null);
+  const [aiTask, setAiTask] = useState<Task>('review');
+  const [ai, setAi] = useState<{ task: Task; text: string; truncated: boolean } | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [loading, setLoading] = useState<{ fraction: number; text: string } | null>(null);
+  const [ready, setReady] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const painted = useRef<HTMLPreElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const gutter = useRef<HTMLDivElement>(null);
   const file = snapshot?.files.find(item => item.path === path);
@@ -59,6 +69,7 @@ export default function App() {
     setFindings(null);
     setSelected('');
     setJob(null);
+    setAi(null);
     setError('');
   }
 
@@ -80,6 +91,35 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function enableModel() {
+    setLoading({ fraction: 0, text: 'Starting…' });
+    try {
+      await loadModel((fraction, text) => setLoading({ fraction, text }));
+      setReady(true);
+    } finally {
+      setLoading(null);
+    }
+  }
+
+  async function runAi(task: Task) {
+    if (code.length > MAX_AI_CHARS) throw new Error(`The browser model reads up to ${MAX_AI_CHARS.toLocaleString()} characters. Paste a smaller part of the file.`);
+    if (!ready) await enableModel();
+    setAi({ task, text: '', truncated: false });
+    setGenerating(true);
+    try {
+      const truncated = await generate(task, languages[language].label, code, checkSource(code, filename, language), text => setAi({ task, text, truncated: false }));
+      setAi(current => current && { ...current, truncated });
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function copy(text: string) {
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   }
 
   async function project() {
@@ -110,7 +150,9 @@ export default function App() {
   async function review() {
     reset();
     if (browserOnly) {
-      setFindings(checkSource(code, filename, language));
+      if (aiTask === 'review') setFindings(checkSource(code, filename, language));
+      // Rule checks are instant. The bug review only uses AI once the model has been enabled.
+      if (aiTask !== 'review' || (ready && code.length <= MAX_AI_CHARS)) await runAi(aiTask);
       return;
     }
     const saved = snapshot ?? await post<{ id: string }>('/projects/' + (await project()).id + '/submissions', { path: filename, code });
@@ -159,7 +201,7 @@ export default function App() {
   return (
     <main>
       <header className="row brand">
-        <div className="brand-name"><Code2 size={22} aria-hidden="true" /><span>CodeLens</span></div>
+        <div className="brand-name"><span className="logo"><Code2 size={20} aria-hidden="true" /></span><span>CodeLens</span></div>
         <div className="actions">
         {!browserOnly && <button disabled={busy} onClick={() => void perform(async () => {
           const result = await api<{ jobs: Job[] }>('/projects/' + (await project()).id);
@@ -169,8 +211,9 @@ export default function App() {
         </div>
       </header>
       <div className="intro">
-        <h1>Review your code</h1>
-        <p>Paste or upload source code, then inspect findings and suggested fixes.</p>
+        <p className="eyebrow"><Sparkles size={14} aria-hidden="true" /> Intelligent Code Review Assistant</p>
+        <h1>Review your code <em>with AI</em></h1>
+        <p>Find bugs, get optimizations, understand algorithms and generate documentation for Python, C, C++, Java, JavaScript and TypeScript.</p>
       </div>
       {error && <p className="notice" role="alert">{error}</p>}
       {history !== null && <section>
@@ -202,12 +245,26 @@ export default function App() {
           <label className="source-label" htmlFor="code"><FileCode2 size={16} aria-hidden="true" /> Source code <span>{file?.path ?? filename}</span></label>
           <div className="code-area">
             <div className="gutter" ref={gutter} aria-hidden="true">{Array.from({length: lineCount}, (_, i) => i + 1).join('\n')}</div>
+            <div className="code-layer">
+            <pre className="paint" ref={painted} aria-hidden="true">{highlight(file?.content ?? code, snapshot ? '' : language)}</pre>
             <textarea id="code" ref={editor} spellCheck={false} wrap="off" maxLength={100_000} readOnly={busy || Boolean(snapshot)}
               value={file?.content ?? code} placeholder="Paste your code here." onChange={event => { setCode(event.target.value); reset(); }}
-              onScroll={event => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop; }} />
+              onScroll={event => {
+                const { scrollTop, scrollLeft } = event.currentTarget;
+                if (gutter.current) gutter.current.scrollTop = scrollTop;
+                if (painted.current) painted.current.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`;
+              }} />
+            </div>
           </div>
         </div>
         {!!snapshot?.skipped.length && <p className="note">{snapshot.skipped.length} archive entries skipped.</p>}
+        {browserOnly && <div className="tasks" role="group" aria-label="What should CodeLens do?">
+          {(Object.keys(tasks) as Task[]).map(item => {
+            const Icon = taskIcons[item];
+            return <button key={item} disabled={busy} aria-pressed={aiTask === item} onClick={() => setAiTask(item)}>
+              <Icon size={16} aria-hidden="true" />{tasks[item].label}</button>;
+          })}
+        </div>}
         <div className="row bottom">
           {!browserOnly && <div className="actions">
             <label>Task<select value={task} disabled={busy} onChange={event => setTask(event.target.value)}>
@@ -223,7 +280,7 @@ export default function App() {
           </div>}
           <span className="note">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>
           <button className="primary" disabled={busy || !(file?.content ?? code).trim() || (task !== 'review' && !model)}
-            onClick={() => void perform(review)}><Play size={15} aria-hidden="true" />{busy ? 'Working…' : task === 'review' ? 'Run review' : 'Generate'}</button>
+            onClick={() => void perform(review)}><Play size={15} aria-hidden="true" />{busy ? 'Working…' : browserOnly ? (aiTask === 'review' ? 'Run review' : tasks[aiTask].label) : task === 'review' ? 'Run review' : 'Generate'}</button>
         </div>
         {task !== 'review' && !model && <p className="note">Install and select an Ollama model for this task.</p>}
       </section>
@@ -233,9 +290,29 @@ export default function App() {
           {findings !== null && (job ? <a href={'/api/jobs/' + job.id + '/export'}>Download JSON</a> :
             <button onClick={exportJson}>Download JSON</button>)}
         </div>
-        {findings === null && !job && <div className="empty"><ListChecks size={32} aria-hidden="true" /><strong>Findings appear here</strong><p>{busy ? 'Review in progress.' : 'Run a review to see source evidence and suggested fixes.'}</p></div>}
+        {browserOnly && <div className="model-card">
+          <Cpu size={20} aria-hidden="true" />
+          <div>
+            <strong>{MODEL_NAME}</strong>
+            <small role="status">{ready ? 'Ready. Your code stays on this device.' : loading ? loading.text : 'Runs inside your browser. About 1 GB downloads the first time.'}</small>
+          </div>
+          {ready ? <span className="ready">On</span> : <button disabled={busy || Boolean(loading)} onClick={() => void perform(enableModel)}>{loading ? Math.round(loading.fraction * 100) + '%' : 'Enable AI'}</button>}
+          {loading && <progress max={1} value={loading.fraction} aria-label="Model download" />}
+        </div>}
+        {ai && <div className="artifact ai">
+          <div className="row">
+            <h3><Sparkles size={15} aria-hidden="true" /> {tasks[ai.task].label}</h3>
+            {generating ? <button onClick={stopGeneration}><Square size={12} aria-hidden="true" />Stop</button>
+              : <button onClick={() => void perform(() => copy(ai.text))}><Copy size={13} aria-hidden="true" />{copied ? 'Copied' : 'Copy'}</button>}
+          </div>
+          {ai.text ? <ReactMarkdown skipHtml disallowedElements={['img']} components={{ a: ({ children }) => <span>{children}</span> }}>{ai.text}</ReactMarkdown> : <p className="note">Reading your code…</p>}
+          {ai.truncated && <p className="note">The answer reached the length limit.</p>}
+          {!generating && <p className="note">AI answers can be wrong. Check them before changing code.</p>}
+        </div>}
+        {findings === null && !job && !ai && <div className="empty"><ListChecks size={32} aria-hidden="true" /><strong>Findings appear here</strong><p>{busy ? 'Review in progress.' : 'Run a review to see source evidence and suggested fixes.'}</p></div>}
         {job?.errors.map(message => <p key={message} className="notice">{message}</p>)}
         {job?.runs[0] && !job.runs[0].coverage.complete && <p className="note">{job.runs[0].coverage.note}</p>}
+        {browserOnly && findings !== null && <h3 className="rules-title">Rule checks</h3>}
         {findings?.length === 0 && !artifact && job?.status !== 'failed' && <p>No findings from the checks that ran.</p>}
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
@@ -248,7 +325,7 @@ export default function App() {
         </div>}
       </section>
       </div>
-      {browserOnly && <footer>Basic checks run in this tab. AI features and ZIP uploads are available in the local app. <a href="https://github.com/Aditi0831/CodeLens#run-the-local-app">Local setup</a></footer>}
+      {browserOnly && <footer>Rule checks and the AI model both run in this tab, so your code is not uploaded. ZIP uploads and history are in the <a href="https://github.com/Aditi0831/CodeLens#run-the-local-app">local app</a>.</footer>}
     </main>
   );
 }

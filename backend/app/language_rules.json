@@ -26,6 +26,60 @@
       ]
     ]
   },
+  "c": {
+    "label": "C",
+    "extensions": [
+      ".c"
+    ],
+    "sample": "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\nint main(void) {\n    char name[16];\n    gets(name);\n    char *copy = malloc(8);\n    strcpy(copy, name);\n    printf(\"Hello %s\\n\", copy);\n    return 0;\n}\n",
+    "rules": [
+      [
+        "C001",
+        "\\bgets\\s*\\(",
+        "security",
+        "high",
+        "Unbounded input with gets",
+        "gets cannot limit how much it writes, so long input overflows the buffer.",
+        "Use fgets with the buffer size."
+      ],
+      [
+        "C002",
+        "\\b(?:strcpy|strcat|sprintf)\\s*\\(",
+        "security",
+        "medium",
+        "Unchecked string write",
+        "The call does not check the destination size.",
+        "Use snprintf with the destination size."
+      ],
+      [
+        "C003",
+        "\\bscanf\\s*\\([^;]*%s",
+        "security",
+        "high",
+        "scanf %s without a width",
+        "Long input can overflow the destination buffer.",
+        "Give a field width, such as %15s for a 16 byte buffer."
+      ],
+      [
+        "C004",
+        "\\b(?:malloc|calloc|realloc)\\s*\\(",
+        "maintainability",
+        "low",
+        "Review manual allocation",
+        "Allocation can fail, and the memory must be freed.",
+        "Check for NULL and free the memory when finished."
+      ],
+      [
+        "C005",
+        "\\bfor\\s*\\([^;]*;\\s*\\w+\\s*<=\\s*sizeof\\b",
+        "bug",
+        "high",
+        "Loop may go past the final element",
+        "A zero-based index equal to the length is outside the array bounds.",
+        "Use < instead of <= when the index starts at zero."
+      ]
+    ]
+  },
   "cpp": {
     "label": "C++",
     "extensions": [
@@ -83,6 +137,15 @@
         "Empty exception handler",
         "An empty handler hides failures from callers and logs.",
         "Handle the failure explicitly or document what makes it safe to ignore."
+      ],
+      [
+        "JAVA003",
+        "\\bfor\\s*\\([^;]*;\\s*\\w+\\s*<=\\s*\\w+\\.(?:length\\b|size\\s*\\()",
+        "bug",
+        "high",
+        "Loop may go past the final element",
+        "A zero-based index equal to the length is outside the array bounds.",
+        "Use < instead of <= when the index starts at zero."
       ]
     ]
   },
@@ -112,6 +175,15 @@
         "Function-scoped variable",
         "A var declaration is function-scoped and may surprise readers inside a block.",
         "Use const for stable bindings and let for reassignment."
+      ],
+      [
+        "JS003",
+        "\\bfor\\s*\\([^;]*;\\s*\\w+\\s*<=\\s*\\w+\\.length\\b",
+        "bug",
+        "high",
+        "Loop may go past the final element",
+        "A zero-based index equal to the length is outside the array bounds.",
+        "Use < instead of <= when the index starts at zero."
       ]
     ]
   },
