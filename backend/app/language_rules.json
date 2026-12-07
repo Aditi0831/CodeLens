@@ -1,0 +1,146 @@
+{
+  "python": {
+    "label": "Python",
+    "extensions": [
+      ".py"
+    ],
+    "sample": "def collect(item, items=[]):\n    items.append(item)\n    return items\n",
+    "rules": [
+      [
+        "PY001",
+        "^[ \\t]*def\\s+\\w+\\([^\\n]*=\\s*(?:\\[\\]|\\{\\})",
+        "bug",
+        "medium",
+        "Mutable default argument",
+        "The default collection can be shared across calls.",
+        "Use None and initialize the collection inside the function."
+      ],
+      [
+        "PY002",
+        "^\\s*except\\s*:\\s*$",
+        "maintainability",
+        "low",
+        "Bare exception handler",
+        "A bare handler also catches interrupts and exit signals.",
+        "Catch the specific exception you can handle."
+      ]
+    ]
+  },
+  "cpp": {
+    "label": "C++",
+    "extensions": [
+      ".cpp",
+      ".cc",
+      ".cxx",
+      ".hpp",
+      ".h",
+      ".hh",
+      ".hxx"
+    ],
+    "sample": "#include <vector>\nint sum(std::vector<int> values) {\n    int total = 0;\n    for (size_t i = 0; i <= values.size(); i++) {\n        total += values[i];\n    }\n    return total;\n}\n",
+    "rules": [
+      [
+        "CPP001",
+        "\\bfor\\s*\\([^;]*;\\s*\\w+\\s*<=\\s*\\w+\\.size\\s*\\(",
+        "bug",
+        "medium",
+        "Loop may go past the final element",
+        "A zero-based index equal to the collection size is outside its bounds.",
+        "Use < size() for a zero-based index, or use a range-based loop."
+      ],
+      [
+        "CPP002",
+        "\\bnew\\s+\\w[^;]*",
+        "maintainability",
+        "low",
+        "Review manual allocation",
+        "Manual allocation requires an explicit ownership and cleanup strategy.",
+        "Consider a value, standard container, or smart pointer."
+      ]
+    ]
+  },
+  "java": {
+    "label": "Java",
+    "extensions": [
+      ".java"
+    ],
+    "sample": "class Example {\n    boolean matches(String input) {\n        return input == \"ready\";\n    }\n}\n",
+    "rules": [
+      [
+        "JAVA001",
+        "(?:==|!=)\\s*\"[^\"\\\\]*\"",
+        "bug",
+        "medium",
+        "String reference comparison",
+        "Equality operators compare Java String references. Content may be equal even when references differ.",
+        "Use a string literal's equals method or Objects.equals for null-safe content comparison."
+      ],
+      [
+        "JAVA002",
+        "\\bcatch\\s*\\([^)]*\\)\\s*\\{\\s*\\}",
+        "maintainability",
+        "low",
+        "Empty exception handler",
+        "An empty handler hides failures from callers and logs.",
+        "Handle the failure explicitly or document what makes it safe to ignore."
+      ]
+    ]
+  },
+  "javascript": {
+    "label": "JavaScript",
+    "extensions": [
+      ".js",
+      ".mjs",
+      ".cjs"
+    ],
+    "sample": "function isReady(value) {\n    if (value == 1) return true;\n    return false;\n}\n",
+    "rules": [
+      [
+        "JS001",
+        "(^|[^=!<>])(?:==|!=)(?!=)",
+        "bug",
+        "low",
+        "Loose equality can convert types",
+        "Loose equality may coerce values before comparing them.",
+        "Use strict equality when operands should have the same type."
+      ],
+      [
+        "JS002",
+        "\\bvar\\s+[A-Za-z_$]",
+        "maintainability",
+        "low",
+        "Function-scoped variable",
+        "A var declaration is function-scoped and may surprise readers inside a block.",
+        "Use const for stable bindings and let for reassignment."
+      ]
+    ]
+  },
+  "typescript": {
+    "label": "TypeScript",
+    "extensions": [
+      ".ts",
+      ".tsx"
+    ],
+    "sample": "function label(value: any): string {\n    return value.name.toUpperCase();\n}\n",
+    "rules": [
+      [
+        "TS001",
+        ":\\s*any\\b",
+        "maintainability",
+        "low",
+        "Explicit any bypasses type checking",
+        "The compiler cannot check property access on a value typed any.",
+        "Use a specific type or narrow an unknown value before using it."
+      ],
+      [
+        "TS002",
+        "(^|[^=!<>])(?:==|!=)(?!=)",
+        "bug",
+        "low",
+        "Loose equality can convert types",
+        "Loose equality may coerce values before comparing them.",
+        "Use strict equality when operands should have the same type."
+      ]
+    ]
+  }
+}

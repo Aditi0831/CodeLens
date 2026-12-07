@@ -7,7 +7,7 @@ if (-not (Test-Path -LiteralPath $runtime)) {
     python -m venv (Join-Path $backendRoot '.venv')
     if ($LASTEXITCODE -ne 0) { throw 'Unable to create Python environment' }
 }
-& $runtime -m pip install -r (Join-Path $backendRoot 'requirements.lock.txt')
+& $runtime -m pip install -r (Join-Path $backendRoot 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Python dependency installation failed' }
 Push-Location $backendRoot
 try {

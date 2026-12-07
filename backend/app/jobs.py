@@ -1,5 +1,4 @@
 import ast
-import difflib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -8,7 +7,8 @@ from .config import settings
 from .db import Session, AnalysisJob, SourceFile, ModelRun, Finding, GeneratedArtifact, now
 from .context import build_context
 from .analysis import run_static, validate_finding, deduplicate
-from .provider import OllamaProvider, ProviderError, get_default_provider
+from .languages import language_for
+from .provider import ProviderError, get_default_provider
 from .schemas import ReviewOutput, ArtifactOutput
 from .prompts import REVIEW, TASKS, PROMPT_VERSION
 
@@ -51,7 +51,7 @@ def process_job(job_id, provider=None):
         static, static_errors, raw_static = [], [], {}
         static_started = time.perf_counter()
         if request['task'] == 'review' and request['mode'] != 'ai':
-            stage(job_id, 'Running Ruff and Bandit')
+            stage(job_id, 'Running language checks')
             static, static_errors, raw_static = run_static(files)
         static_seconds = time.perf_counter() - static_started
         models = ['static'] if request['mode'] == 'static' else request['models']
@@ -74,8 +74,6 @@ def process_job(job_id, provider=None):
                     task = request['task']
                     instruction = REVIEW if task == 'review' else TASKS[task]
                     prompt = f"{instruction}\nAudience: {request.get('audience', 'beginner')}. Selected file: {request.get('path')}. Selected symbol: {request.get('symbol')}.\n<source_data>\n{context}\n</source_data>"
-                    # Identical review context across static/AI/hybrid evaluation;
-                    # hybrid combines independent findings after inference.
                     parsed, raw, provider_metrics = provider.generate(model, prompt, ReviewOutput if task == 'review' else ArtifactOutput)
                     metrics.update(provider_metrics)
                     if task == 'review':
@@ -86,12 +84,12 @@ def process_job(job_id, provider=None):
                         artifact['syntax_valid'] = None
                         if artifact['proposed_code']:
                             original = files.get(request.get('path'), '')
-                            artifact['diff'] = ''.join(difflib.unified_diff(original.splitlines(True), artifact['proposed_code'].splitlines(True), fromfile='original.py', tofile='proposed.py'))
-                            try:
-                                ast.parse(artifact['proposed_code'])
-                                artifact['syntax_valid'] = True
-                            except (SyntaxError, ValueError, RecursionError):
-                                artifact['syntax_valid'] = False
+                            if language_for(artifact['path'] or '') == 'python':
+                                try:
+                                    ast.parse(artifact['proposed_code'])
+                                    artifact['syntax_valid'] = True
+                                except (SyntaxError, ValueError, RecursionError):
+                                    artifact['syntax_valid'] = False
                         artifact['warning'] = 'AI-generated suggestion. Not executed; syntax checks do not prove correctness.'
                     if not coverage['complete']:
                         status = 'partial'

@@ -74,20 +74,38 @@ def test_patch_is_preview_only(client):
     process_job(j['id'], FakeProvider())
     artifact = client.get(f"/api/jobs/{j['id']}").json()['runs'][0]['artifacts'][0]
     assert artifact['syntax_valid']
-    assert '+x = 2' in artifact['diff']
+    assert artifact['proposed_code']=='x = 2\n'
+    assert 'diff' not in artifact
     assert client.get(f"/api/submissions/{s['id']}").json()['files'][0]['content']=='import os\nx = 1\n'
 
 
-def test_sequential_comparison(client):
-    _,_,j=setup_job(client,mode='ai',models=['qwen2.5-coder:1.5b','deepseek-coder:1.3b'])
-    calls=[]
-    class Recorder(FakeProvider):
-        def generate(self,model,prompt,schema):
-            calls.append((model,prompt))
-            return super().generate(model,prompt,schema)
-    process_job(j['id'],Recorder())
-    assert [x[0] for x in calls]==['qwen2.5-coder:1.5b','deepseek-coder:1.3b']
-    assert calls[0][1]==calls[1][1]
+def test_one_model_per_job(client):
+    _, submission, _ = setup_job(client)
+    response = client.post(f"/api/submissions/{submission['id']}/jobs", json={
+        'mode': 'ai', 'models': ['qwen2.5-coder:1.5b', 'deepseek-coder:1.3b'],
+    })
+    assert response.status_code == 400
+    assert response.json()['detail'] == 'Select one model per review'
+
+
+@pytest.mark.parametrize(('path', 'code', 'rule'), [
+    ('main.cpp', 'for (int i = 0; i <= values.size(); i++) {}', 'CPP001'),
+    ('Example.java', 'return value == "ready";', 'JAVA001'),
+    ('main.mjs', 'if (value == 1) return true;', 'JS001'),
+    ('main.ts', 'function show(value: any) {}', 'TS001'),
+])
+def test_non_python_static_review(client, path, code, rule):
+    project = client.post('/api/projects', json={'name': 'Multilanguage'}).json()
+    submission = client.post(f"/api/projects/{project['id']}/submissions", json={'path': path, 'code': code})
+    assert submission.status_code == 201
+    submission_id = submission.json()['id']
+    snapshot = client.get(f'/api/submissions/{submission_id}').json()
+    assert snapshot['files'][0]['index']['syntax_error'] is None
+    accepted = client.post(f'/api/submissions/{submission_id}/jobs', json={'mode': 'static'}).json()
+    process_job(accepted['id'])
+    result = client.get(f"/api/jobs/{accepted['id']}").json()
+    assert result['status'] == 'completed'
+    assert [finding['rule_id'] for finding in result['runs'][0]['findings']] == [rule]
 
 
 def test_stale_jobs_and_active_delete(client):

@@ -43,7 +43,9 @@ services:
       api: {condition: service_healthy}
     # Keep one worker: comparisons and inference run sequentially.
   web:
-    build: ./frontend
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
     ports: ["127.0.0.1:8080:80"]
     depends_on:
       api: {condition: service_healthy}

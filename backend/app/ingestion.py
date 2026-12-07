@@ -5,6 +5,7 @@ import stat
 import zipfile
 from pathlib import PurePosixPath
 from .config import settings
+from .languages import language_for
 
 IGNORED = {'.git', '.venv', 'venv', 'node_modules', '__pycache__', 'site-packages'}
 
@@ -21,7 +22,7 @@ def safe_path(name: str) -> str:
 
 def decode_source(data: bytes) -> str:
     if len(data) > settings.max_file_bytes:
-        raise ValueError('Python file exceeds configured size limit')
+        raise ValueError('Source file exceeds configured size limit')
     try:
         content = data.decode('utf-8-sig')
     except UnicodeDecodeError:
@@ -35,10 +36,10 @@ def ingest(name: str, data: bytes):
     if len(data) > settings.max_upload_bytes:
         raise ValueError('Upload exceeds configured size limit')
     name = safe_path(name)
-    if name.endswith('.py'):
+    if language_for(name):
         return {name: decode_source(data)}, []
-    if not name.endswith('.zip'):
-        raise ValueError('Upload a .py or .zip file')
+    if not name.lower().endswith('.zip'):
+        raise ValueError('Upload Python, C++, Java, JavaScript, TypeScript, or a ZIP archive')
     files, skipped, total = {}, [], 0
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -58,18 +59,18 @@ def ingest(name: str, data: bytes):
                 if item.is_dir():
                     continue
                 parts = PurePosixPath(path).parts
-                if any(p in IGNORED or p.startswith('.env') for p in parts) or not path.endswith('.py'):
+                if any(p.lower() in IGNORED or p.lower().startswith('.env') for p in parts) or not language_for(path):
                     skipped.append(path)
                     continue
                 if path.casefold() in {p.casefold() for p in files} or len(files) >= settings.max_files:
-                    raise ValueError('Duplicate paths or too many Python files')
+                    raise ValueError('Duplicate paths or too many source files')
                 if item.file_size > settings.max_file_bytes:
-                    raise ValueError('Python file exceeds configured size limit')
+                    raise ValueError('Source file exceeds configured size limit')
                 files[path] = decode_source(archive.read(item))
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError):
         raise ValueError('Invalid or unsupported ZIP archive')
     if not files:
-        raise ValueError('No supported Python files in archive')
+        raise ValueError('No supported source files in archive')
     return files, skipped
 
 

@@ -1,172 +1,49 @@
-# CodeLens: Intelligent Code Review Platform
+# CodeLens
 
-CodeLens is a full-stack automated code review and software quality audit platform built for our college capstone project. It combines deterministic static security analysis (Ruff, Bandit, and AST metrics) with local large language models (Qwen2.5-Coder, DeepSeek-Coder, and Code Llama via Ollama) to detect bugs, assess complexity, and suggest fixes in an interactive web workspace.
+CodeLens reviews Python, C++, Java, JavaScript, and TypeScript. Paste code or upload a source file, run a review, and open a finding to see its line, evidence, and suggested fix.
 
-All source code remains private and local: no code is executed, and no external cloud services are required.
+[Open CodeLens](https://aditi0831.github.io/CodeLens/)
 
-![CodeLens Review Workspace](docs/review-screenshot.jpg)
+| Feature | Public site | Local app |
+| --- | --- | --- |
+| Paste code or upload a UTF-8 source file | Yes | Yes |
+| Basic language rules | All five languages | C++, Java, JavaScript, TypeScript |
+| Python Ruff, Bandit, and AST checks | | Yes |
+| Mixed-language ZIP uploads and saved history | | Yes |
+| AI review, explanations, documentation, tests, and suggested code | | With an installed Ollama model |
+| Download review JSON | Yes | Yes |
 
----
+The browser checks run on your device. The public site has no API server, so it does not store reviews or call an AI model. The basic rules look for a small set of patterns, such as Java string comparisons with a literal and TypeScript annotations that use `any`. Treat each finding as a suggestion to inspect. No result proves the code is correct.
 
-## Key Features
+## Run the local app
 
-- **Evidence-Grounded Code Review:** Every reported bug or security issue is linked to exact file paths and source lines with verifiable code snippets.
-- **Hybrid Static & AI Architecture:** Combines fast, deterministic linting (Ruff) and security scanning (Bandit) with local LLMs for deep semantic reviews.
-- **AST Metrics & Code Health Score:** Calculates Cyclomatic Complexity, Cognitive Complexity, Halstead Software Science metrics, Maintainability Index, and a deterministic 0-100 Code Health Score.
-- **Code Smell & Secret Detection:** Flags hardcoded credentials, API keys, god functions (>60 lines), deep nesting, and bare `except:` clauses directly from the AST.
-- **Interactive Monaco Editor & Diff Viewer:** Inspect findings directly on the code, navigate files, and preview proposed code changes side-by-side.
-- **Automated Artifacts:** Generates algorithm explanations with Big-O complexity, Google-style docstrings, pytest unit tests, and README drafts.
-- **Model Comparison Lab:** Run the same code snapshot across Qwen Coder, DeepSeek Coder, and Code Llama sequentially to compare latency, findings, and coverage.
-- **Multi-Format Export:** Export complete audit reports in HTML, Markdown, or JSON.
-- **Offline Simulation Mode:** Includes an integrated offline provider to demonstrate the full review, diff, and test generation pipeline even without a GPU or active Ollama server.
-
----
-
-## Tech Stack
-
-| Layer | Technologies |
-|---|---|
-| **Frontend** | React 18, TypeScript, Vite, Tailwind CSS, Monaco Editor, Lucide Icons |
-| **Backend** | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic |
-| **Static Analyzers** | Ruff, Bandit, Python standard library `ast` |
-| **AI Inference** | Ollama (Qwen2.5-Coder, DeepSeek-Coder, Code Llama) with structured JSON schemas |
-| **Database** | SQLite (native mode) / PostgreSQL (Docker mode) |
-| **Task Queue** | Python ThreadPoolExecutor (local) / Redis + RQ (production mode) |
-| **Deployment** | Docker Compose / Native Windows PowerShell script |
-
----
-
-## Quick Start on Windows
-
-### Prerequisites
-- Python 3.11 or 3.12
-- Node.js 20+ and npm
-
-From the project root folder:
+Install Python 3.12 and Node.js 22.12 or newer. In PowerShell, from the repository root, run:
 
 ```powershell
 ./start.ps1
 ```
 
-The startup script will:
-1. Create a local Python virtual environment in `backend/.venv`.
-2. Install all backend dependencies.
-3. Apply database migrations using Alembic.
-4. Build and bundle the React frontend.
-5. Start the FastAPI backend on `http://127.0.0.1:8000` and the frontend on `http://127.0.0.1:4173`.
+Open http://127.0.0.1:4173. To develop the frontend separately, run `npm ci` and `npm run dev` in `frontend`. Start the backend from `backend` with `python -m alembic upgrade head`, then `python -m uvicorn app.main:app --host 127.0.0.1 --port 8000` after installing `requirements.txt`. API documentation is at http://127.0.0.1:8000/docs.
 
-Open your browser at **http://127.0.0.1:4173** to use the application.
+SQLite and an in-process worker are the defaults. The supplied Compose configuration uses PostgreSQL and a Redis/RQ worker. Use `docker compose up --build` and open http://127.0.0.1:8080. Docker was not run during this update.
 
----
+### Add an AI model
 
-## Manual Development Setup
-
-### Terminal 1: Backend API
+Install [Ollama](https://ollama.com/download), start it, and pull a model, for example:
 
 ```powershell
-# Navigate to backend directory
-cd backend
-
-# Create and activate virtual environment
-python -m venv .venv
-.venv\Scripts\activate
-
-# Install dependencies
-pip install -r requirements.txt
-
-# Configure environment
-Copy-Item .env.example .env
-
-# Run database migrations
-alembic upgrade head
-
-# Start FastAPI server
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-
-Backend API documentation is available at **http://127.0.0.1:8000/docs**.
-
-### Terminal 2: Frontend Workspace
-
-```powershell
-# Navigate to frontend directory
-cd frontend
-
-# Install dependencies
-npm install
-
-# Start Vite development server
-npm run dev
-```
-
-Open **http://127.0.0.1:5173** for live frontend development with hot-module replacement.
-
----
-
-## Local AI Model Setup (Optional)
-
-To enable live local AI reviews, install [Ollama](https://ollama.com/download) and pull any of the supported coding models:
-
-```powershell
-# Recommended lightweight model (1.5B parameters, runs on almost any CPU)
 ollama pull qwen2.5-coder:1.5b
-
-# Optional larger models
-ollama pull deepseek-coder:1.3b
-ollama pull codellama:7b
 ```
 
-Once pulled, select **Hybrid** or **AI only** in the CodeLens interface and run a review.
+Restart or refresh CodeLens and select the model. The dropdown accepts one installed model per job. Default allowed families are Qwen Coder, DeepSeek Coder, and Code Llama. Set the exact tags in `backend/.env` using `backend/.env.example` as a guide. Compose points to host Ollama via `host.docker.internal:11434`, which must be reachable from the worker.
 
-> **Note:** If Ollama is not installed or offline, you can still run complete static reviews anytime, or enable offline simulation mode (`CODELENS_MOCK_AI=1` in `backend/.env`) for classroom presentations.
+The local deployment is for one trusted user. It stores uploaded code, results, and responses in its database. Submitted code and proposed tests are treated as text. If you set a remote Ollama URL, the backend sends selected source to that server.
 
----
+## Verify or rebuild
 
-## Docker Compose Deployment
+- Run `python -m pytest -q` in `backend` with the backend dependencies installed.
+- Run `npm test` and `npm run build` in `frontend`.
+- Use `npm run build -- --mode pages` for the public version. It uses the `/CodeLens/` base path and packages the shared rule catalog into the JavaScript bundle. The existing GitHub Pages deployment serves the `gh-pages` branch.
+- Try each language with **Load example**, then select **Run review**. A C++ example checks for a loop bound that may access one element past the end.
 
-To run CodeLens with PostgreSQL, Redis, and an asynchronous RQ worker:
-
-```bash
-docker compose up --build
-```
-
-Access the application at **http://127.0.0.1:8080**.
-
----
-
-## Testing
-
-### Run Backend Unit Tests
-
-```powershell
-cd backend
-.venv\Scripts\activate
-pytest -v
-```
-
-All 36 unit and integration tests validate AST metrics, ingestion safety, path traversal rejection, finding deduplication, and API endpoints.
-
-### Run Frontend Unit Tests
-
-```powershell
-cd frontend
-npm test
-npm run build
-```
-
----
-
-## Sample Code Included
-
-Test the review pipeline with the sample files in the `samples/` directory:
-- `samples/vulnerable_microservice.py`: Contains intentional SQL injection, command injection, and pickle vulnerabilities to test security detection.
-- `samples/inefficient_algorithms.py`: Contains quadratic searches, naive recursion, and unclosed file handles.
-- `samples/clean_production_code.py`: Reference code demonstrating 100% typing and docstrings.
-- `samples/sample_project.zip`: Multi-file project testing safe ZIP extraction and package traversal.
-
----
-
-## Documentation
-
-- [Architecture & Database Design](docs/ARCHITECTURE.md)
-- [College Project Report & Viva Guide](docs/COLLEGE_PROJECT.md)
+See the [architecture notes](docs/ARCHITECTURE.md) and [project notes](docs/COLLEGE_PROJECT.md).

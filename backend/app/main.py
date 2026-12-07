@@ -9,6 +9,7 @@ from .config import settings
 from .db import Session, Project, Submission, SourceFile, AnalysisJob, ModelRun, Finding, GeneratedArtifact, FindingFeedback, now
 from .schemas import ProjectInput, CodeInput, JobInput, FeedbackInput
 from .ingestion import ingest, content_hash
+from .languages import language_for
 from .context import source_index
 from .metrics import analyze_file_metrics, compute_project_score
 from .provider import OllamaProvider, ProviderError
@@ -140,8 +141,8 @@ def save_submission(project_id, name, data):
 
 @app.post('/api/projects/{project_id}/submissions', status_code=201)
 def submit_code(project_id: str, body: CodeInput):
-    if not body.path.endswith('.py'):
-        raise HTTPException(400, 'Pasted source requires a .py filename')
+    if not language_for(body.path):
+        raise HTTPException(400, 'Use a filename with a supported source extension')
     return save_submission(project_id, body.path, body.code.encode())
 
 
@@ -166,7 +167,7 @@ def submission_metrics(submission_id: str):
     with Session() as session:
         s = require(session, Submission, submission_id)
         files = list(session.scalars(select(SourceFile).where(SourceFile.submission_id == submission_id).order_by(SourceFile.path)))
-        metrics_list = [analyze_file_metrics(f.path, f.content) for f in files]
+        metrics_list = [analyze_file_metrics(f.path, f.content) for f in files if language_for(f.path) == 'python']
         all_smells = [smell for m in metrics_list for smell in m.get('smells', [])]
         score = compute_project_score(metrics_list, all_smells)
         return {
@@ -181,8 +182,8 @@ def submission_metrics(submission_id: str):
 def start_job(submission_id: str, body: JobInput):
     if any(m not in settings.models for m in body.models):
         raise HTTPException(400, 'Select an allowed model from /api/models')
-    if len(set(body.models)) != len(body.models):
-        raise HTTPException(400, 'Select each model only once')
+    if len(body.models) != 1:
+        raise HTTPException(400, 'Select one model per review')
     if body.mode == 'static' and body.task != 'review':
         raise HTTPException(400, 'Generated artifacts require an AI model')
     with Session() as session:

@@ -5,6 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 from .schemas import FindingOutput
+from .languages import basic_findings, language_for
 from .metrics import analyze_code_smells, analyze_file_metrics, compute_project_score
 
 RULE_GUIDANCE = {
@@ -53,6 +54,12 @@ def deduplicate(findings):
 def run_static(files):
     findings, errors, raw = [], [], {}
     file_metrics = []
+    python_files = {path: content for path, content in files.items() if language_for(path) == 'python'}
+    for path, content in files.items():
+        if path not in python_files:
+            findings.extend(validate_finding(item, files, 'CodeLens rules') for item in basic_findings(path, content))
+    if not python_files:
+        return deduplicate(findings), errors, {'rules': 'CodeLens language rules'}
 
     def add(path, start, end, category, severity, title, rule, source):
         lines = files[path].splitlines()
@@ -65,7 +72,7 @@ def run_static(files):
         findings.append(validate_finding(item, files, source))
 
     # Phase 1: Pure AST Analysis (Complexity, Halstead, and Code Smells)
-    for path, content in files.items():
+    for path, content in python_files.items():
         try:
             m = analyze_file_metrics(path, content)
             file_metrics.append(m)
@@ -79,7 +86,7 @@ def run_static(files):
     # Phase 2: External Linters (Ruff and Bandit)
     with tempfile.TemporaryDirectory(prefix='codelens-') as directory:
         root = Path(directory)
-        for path, content in files.items():
+        for path, content in python_files.items():
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding='utf-8')
@@ -90,7 +97,7 @@ def run_static(files):
             except (ValueError, RecursionError) as exc:
                 errors.append(f'{path}: parsing failed ({type(exc).__name__})')
         commands = {
-            'ruff': [sys.executable, '-I', '-m', 'ruff', 'check', '--isolated', '--no-cache', '--ignore-noqa', '--no-respect-gitignore', '--select', 'E,F,B,SIM', '--output-format', 'json', *[str(root / path) for path in files]],
+            'ruff': [sys.executable, '-I', '-m', 'ruff', 'check', '--isolated', '--no-cache', '--ignore-noqa', '--no-respect-gitignore', '--select', 'E,F,B,SIM', '--output-format', 'json', *[str(root / path) for path in python_files]],
             'bandit': [sys.executable, '-I', '-m', 'bandit', '-r', '.', '-f', 'json', '--ignore-nosec', '-q'],
         }
         for tool, command in commands.items():

@@ -1,8 +1,11 @@
 import ast
 import json
+from .languages import language_for
 
 
 def source_index(path, source):
+    if language_for(path) != 'python':
+        return {'path': path, 'symbols': [], 'imports': [], 'syntax_error': None}
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError, RecursionError) as exc:
@@ -21,19 +24,22 @@ def build_context(files, budget, target=None, symbol=None):
     for path, source in sorted(files.items(), key=lambda x: (x[0] != target, x[0])):
         lines = source.splitlines()
         index = source_index(path, source)
-        try:
-            body = ast.parse(source).body
-            ranges = [(min([n.lineno] + [d.lineno for d in getattr(n, 'decorator_list', [])]), n.end_lineno, getattr(n, 'name', ''), isinstance(n, (ast.Import, ast.ImportFrom))) for n in body]
-        except (SyntaxError, ValueError, RecursionError):
-            ranges = [(1, len(lines), '', False)] if lines else []
-        # Whole file when it fits preserves comments and all source context.
-        whole = {'path': path, 'start_line': 1, 'end_line': len(lines), 'code': source, 'index': index}
-        if len(json.dumps(whole)) <= budget and not symbol:
+        language = language_for(path)
+        if language == 'python':
+            try:
+                body = ast.parse(source).body
+                ranges = [(min([n.lineno] + [d.lineno for d in getattr(n, 'decorator_list', [])]), n.end_lineno, getattr(n, 'name', ''), isinstance(n, (ast.Import, ast.ImportFrom))) for n in body]
+            except (SyntaxError, ValueError, RecursionError):
+                ranges = [(1, len(lines), '', False)] if lines else []
+        else:
+            ranges = [(start, min(start + 11, len(lines)), '', False) for start in range(1, len(lines) + 1, 12)]
+        whole = {'path': path, 'language': language, 'start_line': 1, 'end_line': len(lines), 'code': source, 'index': index}
+        if len(json.dumps(whole)) + 4 <= budget and not symbol:
             units.append((0 if path == target else 2, whole))
         else:
             for start, end, name, is_import in ranges:
                 priority = 0 if path == target and name == symbol else (1 if is_import else 2)
-                units.append((priority, {'path': path, 'start_line': start, 'end_line': end, 'code': '\n'.join(lines[start-1:end])}))
+                units.append((priority, {'path': path, 'language': language, 'start_line': start, 'end_line': end, 'code': '\n'.join(lines[start-1:end])}))
     used = 2
     for _, unit in sorted(units, key=lambda u: u[0]):
         size = len(json.dumps(unit)) + 2

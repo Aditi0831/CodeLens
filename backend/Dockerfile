@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
-COPY requirements.lock.txt .
-RUN pip install --no-cache-dir -r requirements.lock.txt
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 RUN useradd --create-home codelens && mkdir -p /app/data && chown -R codelens:codelens /app
 USER codelens
