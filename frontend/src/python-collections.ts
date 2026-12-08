@@ -34,7 +34,7 @@ function merge(state: State, paths: State[]) {
 }
 
 /** Track collection identity within each scope without executing submitted code. */
-export function inspectPythonCollections(root: Node, { read, parts, descendants, hasError, report }: Syntax) {
+export function inspectPythonCollections(root: Node, { read, parts, descendants, hasError, report }: Syntax, invalidFields: Set<number>) {
   function member(node: Node | undefined): {object: Node; name: string} | undefined {
     if (node?.name !== 'MemberExpression') return;
     const [object, dot, property] = parts(node);
@@ -312,7 +312,7 @@ export function inspectPythonCollections(root: Node, { read, parts, descendants,
       if (!entry || hasError(statement) || entry.target.name !== 'VariableName') continue;
       const name = read(entry.target);
       const kind = collection(entry.value);
-      if (kind && !(entry.annotation && /\bClassVar\b/.test(read(entry.annotation)))) {
+      if (kind && !invalidFields.has(statement.from) && !(entry.annotation && /\bClassVar\b/.test(read(entry.annotation)))) {
         fields.set(name, {kind, field: name, classDefault: statement});
       } else fields.delete(name);
     }

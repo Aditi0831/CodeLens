@@ -1,4 +1,5 @@
 import { parser } from '@lezer/python';
+import { inspectPythonBehavior } from './python-behavior';
 import { inspectPythonCollections } from './python-collections';
 import type { Finding } from './types';
 
@@ -147,6 +148,12 @@ export function checkPython(original: string, path: string): Finding[] {
     return node;
   }
 
+  function mutableDefault(node: Node): boolean {
+    const value = ungroup(node);
+    return /^(Array|Dictionary|Set)(Expression|ComprehensionExpression)$/.test(value.name) ||
+      ['list', 'dict', 'set'].some(name => call(value, name) !== undefined);
+  }
+
   function literalText(node: Node): {value: string; bytes: boolean} | undefined {
     if (node.name === 'ContinuedString') {
       const pieces = parts(node).map(literalText);
@@ -261,9 +268,7 @@ export function checkPython(original: string, path: string): Finding[] {
         if (args[i].name !== 'AssignOp') continue;
         const value = args[i + 1];
         const previous = args[i - 1];
-        const mutable = /^(Array|Dictionary|Set)(Expression|ComprehensionExpression)$/.test(value.name) ||
-          ['list', 'dict', 'set'].some(name => call(value, name) !== undefined);
-        if (!mutable) continue;
+        if (!mutableDefault(value)) continue;
         report(value, 'PY001', 'Mutable default argument',
           'Python evaluates this default once when the function is defined. Calls that omit it can share changes to the same object.',
           'Use None as the default and create a fresh collection inside the function. Copy an explicitly supplied list if the caller should keep its original contents.',
@@ -648,6 +653,9 @@ export function checkPython(original: string, path: string): Finding[] {
   }
 
   for (const {body, state} of scopes) scanBody(body, state);
-  inspectPythonCollections(root, { read, parts, descendants, hasError, report });
+  const invalidFields = /\b(?:dataclasses|async|lambda)\b/.test(source)
+    ? inspectPythonBehavior(root, { read, parts, descendants, inScope, hasError, report, ungroup, mutableDefault })
+    : new Set<number>();
+  inspectPythonCollections(root, { read, parts, descendants, hasError, report }, invalidFields);
   return [...output.values()].sort((a, b) => a.start_line - b.start_line);
 }
