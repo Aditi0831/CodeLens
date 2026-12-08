@@ -3,6 +3,13 @@ import type { Finding } from './types';
 
 type Node = NonNullable<ReturnType<typeof parser.parse>['topNode']>;
 type Collection = { state: 'empty' | 'nonempty' | 'maybe'; canEmpty: boolean };
+type ValueKind = 'number' | 'text';
+type Fact = Collection | ValueKind;
+type Facts = Map<string, Fact>;
+
+function isCollection(value: Fact | undefined): value is Collection {
+  return typeof value === 'object';
+}
 
 function children(node: Node): Node[] {
   const result: Node[] = [];
@@ -32,13 +39,18 @@ export function pythonWithoutComments(source: string): string {
   return clean + source.slice(end);
 }
 
-export function checkPython(source: string, path: string): Finding[] {
-  const root = parser.parse(source).topNode;
+export function checkPython(original: string, path: string): Finding[] {
+  let source = original;
+  let root = parser.parse(source).topNode;
   const read = (node: Node) => source.slice(node.from, node.to);
   const parts = (node: Node) => children(node).filter(child => child.name !== 'Comment');
-  const lines = source.split('\n');
-  const offsets = [0];
-  for (let i = 0; i < source.length; i++) if (source[i] === '\n') offsets.push(i + 1);
+  const lines = original.split('\n');
+  const lineOffsets = (text: string) => {
+    const offsets = [0];
+    for (let i = 0; i < text.length; i++) if (text[i] === '\n') offsets.push(i + 1);
+    return offsets;
+  };
+  let offsets = lineOffsets(source);
   const lineAt = (offset: number) => {
     let low = 0;
     let high = offsets.length;
@@ -50,7 +62,7 @@ export function checkPython(source: string, path: string): Finding[] {
     return low + 1;
   };
   const output = new Map<string, Finding>();
-  const report = (node: Node, rule: string, title: string, explanation: string, fix: string, assumptions = '', verification = '',
+  const report = (node: Pick<Node, 'from'>, rule: string, title: string, explanation: string, fix: string, assumptions = '', verification = '',
     category: Finding['category'] = 'bug', severity: Finding['severity'] = 'medium') => {
     const line = lineAt(node.from);
     const id = rule + '-' + line;
@@ -61,6 +73,51 @@ export function checkPython(source: string, path: string): Finding[] {
       validation: 'evidence_matched', feedback: null, rule_id: rule,
     });
   };
+
+  const comparisonRepairs: number[] = [];
+  const comparisonLines = new Set<number>();
+  for (const node of descendants(root)) {
+    if (!node.type.isError || read(node) !== '=') continue;
+    let parent = node.parent;
+    while (parent?.name === 'ParenthesizedExpression') parent = parent.parent;
+    if (parent?.name !== 'IfStatement' && parent?.name !== 'WhileStatement') continue;
+    comparisonRepairs.push(node.from);
+    comparisonLines.add(lineAt(node.from));
+    report(node, 'PY006', 'Assignment in a condition',
+      'Python does not allow plain assignment (=) inside a condition.',
+      'Use == to compare the values. To assign a value, put the assignment on a separate line.',
+      '', 'Run a Python syntax check after editing the condition.', 'bug', 'high');
+  }
+
+  if (comparisonRepairs.length) {
+    // Repair only this recognized token in the analysis copy. Findings still quote the original source.
+    let start = 0;
+    source = comparisonRepairs.map(position => {
+      const chunk = original.slice(start, position + 1);
+      start = position + 1;
+      return chunk + '=';
+    }).join('') + original.slice(start);
+    offsets = lineOffsets(source);
+    root = parser.parse(source).topNode;
+  }
+
+  const damaged = new Set<string>();
+  const nodeKey = (node: Node) => node.type.id + ':' + node.from + ':' + node.to;
+  const hasError = (node: Node) => damaged.has(nodeKey(node));
+  for (const node of descendants(root)) {
+    if (!node.type.isError) continue;
+    let line = lineAt(node.from);
+    while (line > 1 && !lines[line - 1].trim()) line--;
+    if (!comparisonLines.has(line) && !output.has('PY006-' + line)) {
+      report({from: offsets[line - 1]}, 'PY006', 'Python syntax error',
+        'Python syntax could not be parsed here. This can affect analysis of surrounding statements.',
+        'Check the highlighted line and the statement immediately before it, then run the review again.',
+        '', 'Run a Python syntax check after editing.', 'bug', 'high');
+    }
+    for (let parent: Node | null = node; parent && !hasError(parent); parent = parent.parent) {
+      damaged.add(nodeKey(parent));
+    }
+  }
 
   function call(node: Node | undefined, name: string): Node[] | undefined {
     if (node?.name !== 'CallExpression') return;
@@ -85,11 +142,9 @@ export function checkPython(source: string, path: string): Finding[] {
   }
 
   const removals = new Set(['remove', 'pop', 'clear']);
-  const scopes: Array<{ body: Node; state: Map<string, Collection> }> = [{body: root, state: new Map()}];
-  // A recovered parse is useful for editing, but unreliable for bug evidence.
+  const scopes: Array<{ body: Node; state: Facts }> = [{body: root, state: new Map()}];
   for (const node of descendants(root)) {
-    if (node.type.isError) return [];
-    if (node.name === 'TryStatement') {
+    if (node.name === 'TryStatement' && !hasError(node)) {
       const clauses = parts(node);
       for (const [index, clause] of clauses.entries()) {
         if (clause.name !== 'except' || clauses[index + 1]?.name !== 'Body') continue;
@@ -101,8 +156,8 @@ export function checkPython(source: string, path: string): Finding[] {
     if (node.name !== 'FunctionDefinition') continue;
     const parameters = node.getChild('ParamList');
     const body = node.getChild('Body');
-    const state = new Map<string, Collection>();
-    if (parameters) {
+    const state: Facts = new Map();
+    if (parameters && !hasError(parameters)) {
       const args = parts(parameters);
       for (let i = 1; i < args.length - 1; i++) {
         if (args[i].name !== 'AssignOp') continue;
@@ -190,8 +245,34 @@ export function checkPython(source: string, path: string): Finding[] {
     if (name && ((read(right) === '0' && op === '>') || (read(first) === '0' && op === '<'))) return {name, nonempty: true};
   }
 
-  function scanExpression(node: Node, state: Map<string, Collection>): void {
+  function valueKind(node: Node | undefined, state: Facts, depth = 0): ValueKind | undefined {
+    if (!node || depth === 16) return;
+    if (node.name === 'Number') return 'number';
+    if (node.name === 'String') return /^(?:br?|rb)['"]/i.test(read(node)) ? undefined : 'text';
+    if (node.name === 'FormatString') return 'text';
+    if (node.name === 'VariableName') {
+      const value = state.get(read(node));
+      return typeof value === 'string' ? value : undefined;
+    }
+    if (lengthOf(node) || ['int', 'float'].some(name => call(node, name) !== undefined)) return 'number';
+    if (call(node, 'str')) return 'text';
+    const [first, operator, right] = parts(node);
+    if (node.name === 'ParenthesizedExpression') return valueKind(operator, state, depth + 1);
+    if (node.name !== 'BinaryExpression' || operator?.name !== 'ArithOp') return;
+    const leftKind = valueKind(first, state, depth + 1);
+    const rightKind = valueKind(right, state, depth + 1);
+    if (leftKind === 'number' && rightKind === 'number') return 'number';
+    if (read(operator) === '+' && leftKind === 'text' && rightKind === 'text') return 'text';
+  }
+
+  function scanExpression(node: Node, state: Facts): void {
     if (['FunctionDefinition','ClassDefinition','LambdaExpression'].includes(node.name)) return;
+    // An assignment expression can change a binding even inside another expression.
+    if (node.name === 'NamedExpression') {
+      const [target] = parts(node);
+      if (target?.name === 'VariableName') state.delete(read(target));
+      return;
+    }
     const nodes = parts(node);
     if (node.name === 'ConditionalExpression') {
       const [yes,,condition,,no] = nodes;
@@ -213,38 +294,85 @@ export function checkPython(source: string, path: string): Finding[] {
       }
       const name = ['/', '//', '%'].includes(op) ? lengthOf(right) : undefined;
       const fact = name && state.get(name);
-      if (fact && fact.state !== 'nonempty' && fact.canEmpty) {
+      if (fact && isCollection(fact) && fact.state !== 'nonempty' && fact.canEmpty) {
         report(node, 'PY005', 'Division can use an empty collection',
           'If ' + name + ' is empty here, len(' + name + ') is zero and the operation raises ZeroDivisionError.',
           'Check for an empty collection before dividing. Return a documented fallback or raise a clear error.',
-          '', 'Use input that leaves no items after filtering and check that the function handles the empty case.');
+          '', 'Test input where the collection is empty and check that the function handles it.');
+      }
+      if (op === '+') {
+        const leftKind = valueKind(first, state);
+        const rightKind = valueKind(right, state);
+        if (leftKind && rightKind && leftKind !== rightKind) {
+          report(node, 'PY007', 'String and number joined with +',
+            'Adding a string and a numeric value raises TypeError in Python.',
+            'Use an f-string or convert the numeric operand to text with str().',
+            'Applies when the operands have the inferred types and any earlier errors are fixed.',
+            'Run the expression with numeric input and check the formatted result.');
+        }
       }
     }
     for (const child of nodes) scanExpression(child, state);
   }
 
-  function refine(state: Map<string, Collection>, name: string, nonempty: boolean) {
+  function refine(state: Facts, name: string, nonempty: boolean) {
     const copy = new Map(state);
-    copy.set(name, {state: nonempty ? 'nonempty' : 'empty', canEmpty: !nonempty});
+    if (isCollection(copy.get(name)) || !copy.has(name)) {
+      copy.set(name, {state: nonempty ? 'nonempty' : 'empty', canEmpty: !nonempty});
+    }
     return copy;
   }
 
-  function scanBody(body: Node, state: Map<string, Collection>): boolean {
+  function mergeFacts(state: Facts, branches: Facts[]) {
+    state.clear();
+    for (const [name, first] of branches[0]) {
+      const rest = branches.slice(1).map(branch => branch.get(name));
+      if (rest.every(value => value === first)) {
+        state.set(name, first);
+      } else if (isCollection(first) && rest.every(isCollection)) {
+        const collections = [first, ...rest];
+        state.set(name, {
+          state: collections.every(value => value.state === first.state) ? first.state : 'maybe',
+          canEmpty: collections.some(value => value.canEmpty || value.state === 'empty'),
+        });
+      }
+    }
+  }
+
+  function scanBody(body: Node, state: Facts): boolean {
     for (const statement of parts(body)) {
+      if (hasError(statement)) {
+        state.clear();
+        continue;
+      }
       const nodes = parts(statement);
       switch (statement.name) {
         case 'FunctionDefinition': case 'ClassDefinition': break;
+        case 'ImportStatement': case 'DeleteStatement':
+          for (const name of descendants(statement)) {
+            if (name.name === 'VariableName') state.delete(read(name));
+          }
+          break;
+        case 'StatementGroup':
+          if (scanBody(statement, state)) return true;
+          break;
         case 'ForStatement': case 'WhileStatement': {
           if (statement.name === 'ForStatement') inspectLoop(statement);
           const inner = statement.getChild('Body');
           if (!inner) break;
           const after = new Map(state);
-          scanBody(inner, after);
-          for (const [name, before] of state) {
-            const next = after.get(name);
-            if (!next) state.delete(name);
-            else if (before !== next) state.set(name, {state: before.state === next.state ? next.state : 'maybe', canEmpty: before.canEmpty || next.canEmpty || before.state === 'empty' || next.state === 'empty'});
+          if (statement.name === 'WhileStatement') {
+            scanExpression(nodes[1], state);
+            scanExpression(nodes[1], after);
+          } else {
+            for (const target of nodes.slice(1, nodes.findIndex(node => node.name === 'in'))) {
+              for (const name of descendants(target)) {
+                if (name.name === 'VariableName') after.delete(read(name));
+              }
+            }
           }
+          scanBody(inner, after);
+          mergeFacts(state, [new Map(state), after]);
           for (const node of inScope(inner)) {
             const change = method(node);
             if (change && removals.has(change[1])) state.set(change[0], {state: 'maybe', canEmpty: true});
@@ -252,36 +380,30 @@ export function checkPython(source: string, path: string): Finding[] {
           break;
         }
         case 'IfStatement': {
-          const guard = truthGuard(nodes[1]);
-          const branches = nodes.filter(node => node.name === 'Body');
-          const thenState = guard ? refine(state, guard.name, guard.nonempty) : new Map(state);
-          const elseState = guard ? refine(state, guard.name, !guard.nonempty) : new Map(state);
-          const trueExits = branches[0] && scanBody(branches[0], thenState);
-          const falseExits = branches.length === 2 && nodes.some(node => node.name === 'else') && scanBody(branches[1], elseState);
-          if (branches.length > 1 && nodes.some(node => node.name === 'elif')) {
-            for (const branch of branches.slice(1)) scanBody(branch, new Map());
-            state.clear();
-            break;
+          const continuing: Facts[] = [];
+          let remaining = new Map(state);
+          for (let i = 0; i < nodes.length; ) {
+            const keyword = nodes[i++];
+            const condition = keyword.name === 'else' ? undefined : nodes[i++];
+            const branch = nodes[i++];
+            if (branch?.name !== 'Body') break;
+            if (condition) scanExpression(condition, remaining);
+            const guard = truthGuard(condition);
+            const branchState = guard ? refine(remaining, guard.name, guard.nonempty) : new Map(remaining);
+            if (!scanBody(branch, branchState)) continuing.push(branchState);
+            if (condition && guard) remaining = refine(remaining, guard.name, !guard.nonempty);
           }
-          if (trueExits && falseExits) return true;
-          const outcome = trueExits ? elseState : falseExits ? thenState : undefined;
-          if (outcome) {
-            state.clear();
-            for (const [name, fact] of outcome) state.set(name, fact);
-          } else {
-            for (const name of new Set([...state.keys(), ...thenState.keys(), ...elseState.keys()])) {
-              const a = thenState.get(name);
-              const b = elseState.get(name);
-              if (!a || !b) state.delete(name);
-              else state.set(name, {state: a.state === b.state ? a.state : 'maybe', canEmpty: a.canEmpty || b.canEmpty || a.state === 'empty' || b.state === 'empty'});
-            }
-          }
+          if (!nodes.some(node => node.name === 'else')) continuing.push(remaining);
+          if (!continuing.length) return true;
+          mergeFacts(state, continuing);
           break;
         }
         case 'AssignStatement': {
           scanExpression(statement, state);
-          const [target, op, value] = nodes;
-          if (target?.name !== 'VariableName' || op?.name !== 'AssignOp' || !value || nodes.length !== 3) {
+          const [target, ...assignment] = nodes;
+          if (assignment[0]?.name === 'TypeDef') assignment.shift();
+          const [op, value] = assignment;
+          if (target?.name !== 'VariableName' || op?.name !== 'AssignOp' || !value || assignment.length !== 2) {
             state.clear();
             break;
           }
@@ -289,7 +411,27 @@ export function checkPython(source: string, path: string): Finding[] {
           const arr = value.name === 'ArrayExpression';
           if (arr) state.set(name, parts(value).length > 2 ? {state: 'nonempty', canEmpty: false} : {state: 'empty', canEmpty: true});
           else if (value.name === 'ArrayComprehensionExpression' || call(value, 'list')) state.set(name, {state: 'maybe', canEmpty: true});
-          else state.delete(name);
+          else {
+            const kind = valueKind(value, state);
+            if (kind) state.set(name, kind);
+            else state.delete(name);
+          }
+          break;
+        }
+        case 'UpdateStatement': {
+          scanExpression(statement, state);
+          const [target, op, value] = nodes;
+          if (target?.name !== 'VariableName' || !op || !value) {
+            state.clear();
+            break;
+          }
+          const name = read(target);
+          const kind = valueKind(value, state);
+          const [collection, subscript] = parts(value);
+          const numericAccumulator = state.get(name) === 'number' && read(op) === '+=' &&
+            (kind === 'number' || (value.name === 'MemberExpression' && collection?.name === 'VariableName' &&
+              subscript?.name === 'Subscript' && parts(subscript).length === 3 && isCollection(state.get(read(collection)))));
+          if (!numericAccumulator) state.delete(name);
           break;
         }
         case 'ExpressionStatement': {

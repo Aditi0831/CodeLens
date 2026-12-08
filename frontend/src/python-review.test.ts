@@ -26,7 +26,80 @@ const original = [
   'print(process_scores(80))',
 ].join('\n');
 
+const studentStats = [
+  'def calculate_student_stats(scores=[]):  # Bug 1',
+  '    total = 0',
+  '    for i in range(len(scores) + 1):  # Bug 2',
+  '        total += scores[i]',
+  '',
+  '    average = total / len(scores)  # Bug 3',
+  '',
+  '    if average = 100:  # Bug 4',
+  '        grade = "A+"',
+  '    elif average >= 60:',
+  '        grade = "Pass"',
+  '    else:',
+  '        grade = "Fail"',
+  '',
+  '    return "Average: " + average + ", Grade: " + grade  # Bug 5',
+  '',
+  '# Example call',
+  'print(calculate_student_stats([85, 90, 95]))',
+].join('\n');
+
 describe('Python review evidence', () => {
+  it('reports all five findings even when a condition has invalid syntax', () => {
+    const expected = [['PY001', 1], ['PY004', 3], ['PY005', 6], ['PY006', 8], ['PY007', 15]];
+    const findings = review(studentStats);
+    expect(findings.map(f => [f.rule_id, f.start_line])).toEqual(expected);
+    expect(findings.every(f => f.evidence === studentStats.split('\n')[f.start_line - 1].trim())).toBe(true);
+    expect(findings[3].suggested_fix).toContain('==');
+    expect(findings[4].explanation).toContain('TypeError');
+    expect(review(studentStats.replace(/ {2}# Bug \d/g, '').replaceAll('average', 'mean')).map(f => [f.rule_id, f.start_line]))
+      .toEqual(expected);
+  });
+
+  it('finds the four remaining issues after the comparison is fixed', () => {
+    expect(ruleIds(studentStats.replace('average = 100', 'average == 100')))
+      .toEqual(['PY001', 'PY004', 'PY005', 'PY007']);
+  });
+
+  it('does not flag the corrected stats function', () => {
+    const corrected = [
+      'def calculate_student_stats(scores=None):',
+      '    if not scores:',
+      '        return "No scores"',
+      '    average = sum(scores) / len(scores)',
+      '    if average == 100:',
+      '        grade = "A+"',
+      '    elif average >= 60:',
+      '        grade = "Pass"',
+      '    else:',
+      '        grade = "Fail"',
+      '    return f"Average: {average}, Grade: {grade}"',
+    ].join('\n');
+    expect(ruleIds(corrected)).toEqual([]);
+  });
+
+  it('reports unrelated syntax errors and keeps checking complete statements', () => {
+    expect(review('print("Total: " + 3)\nvalue =\nprint("Count: " + 9)').map(f => [f.rule_id, f.start_line]))
+      .toEqual([['PY007', 1], ['PY006', 2], ['PY007', 3]]);
+  });
+
+  it('identifies assignments in other conditions without reading bug comments', () => {
+    const code = 'while (flag = 0):\n    break\nif done:\n    pass\nelif flag = 1:\n    pass';
+    expect(review(code).map(f => [f.rule_id, f.start_line, f.title])).toEqual([
+      ['PY006', 1, 'Assignment in a condition'],
+      ['PY006', 5, 'Assignment in a condition'],
+    ]);
+  });
+
+  it('keeps numeric facts only when all continuing branches agree', () => {
+    const branches = 'n = 1\nif ready:\n    n = 2\nelif skip:\n    n = "done"\nelse:\n    n = 3\nprint("Value: " + n)';
+    expect(ruleIds(branches)).toEqual([]);
+    expect(ruleIds(branches.replace('n = "done"', 'n = 4'))).toEqual(['PY007']);
+  });
+
   it('reports exactly four findings on the submitted example', () => {
     const findings = review(original);
     expect(findings.map(({rule_id, start_line, evidence}) => [rule_id, start_line, evidence])).toEqual([
@@ -73,6 +146,10 @@ describe('Python review evidence', () => {
     ['guarded short circuit', 'rows = []\nprint(rows and sum(rows)/len(rows))'],
     ['code inside a string or comment', '"""def fake(a=[]): pass"""\n# def fake(a=[]): pass'],
     ['exception handler inside a string', 'example = """\nexcept:\n    pass\n"""'],
+    ['valid Python conditions', 'if all(x == 1 for x in rows) and use(default=1):\n    pass\nif (total := 1):\n    pass'],
+    ['text conversion and formatting', 'n = 2\nprint("Count: " + str(n), f"Count: {n}")'],
+    ['division of unknown types', 'def label(value):\n    result = value / len(items)\n    return "Result: " + result'],
+    ['reassignment in a condition', 'n = 1\nif (n := "done"):\n    pass\nprint("Value: " + n)'],
   ])('avoids false positives for %s', (_name, code) => {
     expect(ruleIds(code)).toEqual([]);
   });

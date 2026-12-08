@@ -320,6 +320,8 @@ export default function App() {
         {job?.errors.map(message => <p key={message} className="notice">{message}</p>)}
         {job?.runs[0] && !job.runs[0].coverage.complete && <p className="note">{job.runs[0].coverage.note}</p>}
         {browserOnly && findings !== null && <h3 className="rules-title">Rule checks</h3>}
+        {browserOnly && findings?.some(item => item.rule_id === 'PY006') &&
+          <p className="notice">Fix the Python syntax errors first, then run the review again. CodeLens also checks the code it can analyze.</p>}
         {findings?.length === 0 && !artifact && job?.status !== 'failed' && <p>No findings from the checks that ran.</p>}
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
