@@ -142,13 +142,72 @@ export function checkPython(original: string, path: string): Finding[] {
     }
   }
 
+  function ungroup(node: Node): Node {
+    while (node.name === 'ParenthesizedExpression' && parts(node).length === 3) node = parts(node)[1];
+    return node;
+  }
+
+  function literalText(node: Node): {value: string; bytes: boolean} | undefined {
+    if (node.name === 'ContinuedString') {
+      const pieces = parts(node).map(literalText);
+      const first = pieces[0];
+      if (!first || !pieces.every(piece => piece?.bytes === first.bytes)) return;
+      return {value: pieces.map(piece => piece?.value).join(''), bytes: first.bytes};
+    }
+    if (node.name !== 'String') return;
+    const text = /^([rub]*?)("""|'''|"|')([\s\S]*)\2$/i.exec(read(node));
+    if (!text) return;
+    const bytes = /b/i.test(text[1]);
+    if (/r/i.test(text[1])) return {value: text[3], bytes};
+    const escapes: Record<string, string> = {n: '\n', r: '\r', t: '\t', a: '\x07', b: '\b', f: '\f', v: '\v'};
+    if (/\\(?:[NuU]|x(?![\da-fA-F]{2}))/.test(text[3])) return;
+    const value = text[3].replace(/\\(\n|x[\da-fA-F]{2}|[0-7]{1,3}|.)/g, (match, escape: string) => {
+      if (escape === '\n') return '';
+      if (escape.startsWith('x')) return String.fromCodePoint(parseInt(escape.slice(1), 16));
+      if (/^[0-7]+$/.test(escape)) {
+        const codepoint = parseInt(escape, 8);
+        return String.fromCodePoint(bytes ? codepoint % 256 : codepoint);
+      }
+      return escapes[escape] ?? (['"', "'", '\\'].includes(escape) ? escape : match);
+    });
+    return {value, bytes};
+  }
+
+  function inspectDictionary(node: Node) {
+    const entries = parts(node);
+    const seen = new Set<string>();
+    for (let i = 1; i + 1 < entries.length; i++) {
+      if (entries[i + 1].name !== ':') continue;
+      const key = ungroup(entries[i]);
+      const text = literalText(key);
+      const number = constantInteger(key);
+      const identity = text ? (text.bytes ? 'bytes:' : 'text:') + text.value :
+        number !== undefined ? 'integer:' + number : undefined;
+      if (identity === undefined) continue;
+      if (seen.has(identity)) {
+        report(key, 'PY014', 'Duplicate dictionary key',
+          'This key is already in the literal. The later entry replaces the earlier value.',
+          'Keep one entry for this key or give the values distinct keys.');
+      }
+      seen.add(identity);
+    }
+  }
+
   const removals = new Set(['remove', 'pop', 'clear']);
   const scopes: Array<{ body: Node; state: Facts }> = [{body: root, state: new Map()}];
   for (const node of descendants(root)) {
+    if (node.name === 'DictionaryExpression' && !hasError(node)) inspectDictionary(node);
     if (node.name === 'TryStatement' && !hasError(node)) {
       const clauses = parts(node);
       for (const [index, clause] of clauses.entries()) {
-        if (clause.name !== 'except' || clauses[index + 1]?.name !== 'Body') continue;
+        if (clause.name !== 'except' || !clauses[index + 1]) continue;
+        const caught = ungroup(clauses[index + 1]);
+        if (caught.name === 'BinaryExpression' && ['and', 'or'].includes(parts(caught)[1]?.name)) {
+          report(clause, 'PY013', 'Boolean expression selects a single exception type',
+            'Python evaluates the boolean expression before matching exceptions, so it selects one operand instead of catching both types.',
+            'Put the exception types in a tuple, such as except (ValueError, TypeError).');
+        }
+        if (caught.name !== 'Body') continue;
         report(clause, 'PY002', 'Bare exception handler',
           'A bare except also catches KeyboardInterrupt and SystemExit.',
           'Catch the specific exceptions this handler can recover from.', '', '', 'maintainability', 'low');
@@ -260,6 +319,8 @@ export function checkPython(original: string, path: string): Finding[] {
     if (call(node, 'str')) return 'text';
     const [first, operator, right] = parts(node);
     if (node.name === 'ParenthesizedExpression') return valueKind(operator, state, depth + 1);
+    if (node.name === 'UnaryExpression' && first && ['+', '-', '~'].includes(read(first)) &&
+        valueKind(operator, state, depth + 1) === 'number') return 'number';
     if (node.name !== 'BinaryExpression' || operator?.name !== 'ArithOp') return;
     const leftKind = valueKind(first, state, depth + 1);
     const rightKind = valueKind(right, state, depth + 1);
@@ -277,18 +338,19 @@ export function checkPython(original: string, path: string): Finding[] {
     }
     const nodes = parts(node);
     if (node.name === 'MemberExpression') {
-      let [target, subscript] = nodes;
-      while (target?.name === 'ParenthesizedExpression' && parts(target).length === 3) target = parts(target)[1];
-      const index = subscript?.name === 'Subscript' && parts(subscript).length === 3 ?
-        numberLiteral(parts(subscript)[1], false, true) : undefined;
-      if (index !== undefined && ['ArrayExpression', 'TupleExpression'].includes(target?.name)) {
+      const [receiver, subscript] = nodes;
+      const indexParts = subscript?.name === 'Subscript' ? parts(subscript) : [];
+      const index = indexParts.length === 3 ? constantInteger(indexParts[1]) : undefined;
+      if (receiver && index !== undefined) {
+        const target = ungroup(receiver);
         const entries = parts(target).slice(1, -1);
-        const length = entries.filter(entry => entry.name !== ',').length;
-        if (!entries.some(entry => entry.name === '*') && (index >= length || index < -length)) {
-          report(node, 'PY012', 'Index outside a literal sequence',
-            'This sequence has ' + length + ' elements. Accessing it at index ' + index + ' raises IndexError.',
-            'Use a valid index or check the sequence length before accessing an element.');
-        }
+        const text = literalText(target);
+        const length = text ? [...text.value].length :
+          ['ArrayExpression', 'TupleExpression'].includes(target.name) && !entries.some(entry => entry.name === '*') ?
+            entries.filter(entry => entry.name !== ',').length : undefined;
+        if (length !== undefined && (index >= length || index < -length)) report(node, 'PY012', 'Index outside a literal sequence',
+          'This sequence has ' + length + ' elements. Accessing it at index ' + index + ' raises IndexError.',
+          'Use a valid index or check the sequence length before accessing an element.');
       }
     }
     if (node.name === 'ConditionalExpression') {
@@ -334,7 +396,7 @@ export function checkPython(original: string, path: string): Finding[] {
     for (const child of nodes) scanExpression(child, state);
   }
 
-  function numberLiteral(node: Node, allowImaginary = false, integerOnly = false): number | undefined {
+  function numberLiteral(node: Node): number | undefined {
     let sign = 1;
     while (node.name === 'ParenthesizedExpression' || node.name === 'UnaryExpression') {
       const [first, inner, last] = parts(node);
@@ -345,34 +407,39 @@ export function checkPython(original: string, path: string): Finding[] {
     }
     if (node.name !== 'Number') return;
     const raw = read(node).replaceAll('_', '');
-    if (integerOnly && !/^(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw)) return;
-    const value = Number(allowImaginary ? raw.replace(/j$/i, '') : raw);
+    const value = Number(raw.replace(/j$/i, ''));
     return Number.isNaN(value) ? undefined : sign * value;
   }
 
   function inspectDivisor(expression: Node, left: Node, right: Node, state: Facts) {
     const kind = valueKind(left, state);
-    if (kind === 'text' || kind === 'bytes' || !isZero(right)) return;
+    if (kind === 'text' || kind === 'bytes' || (numberLiteral(right) !== 0 && constantInteger(right) !== 0n)) return;
     report(expression, 'PY011', 'Literal zero divisor',
       'With compatible numeric operands, this operation raises ZeroDivisionError because the divisor is zero.',
       'Use the intended nonzero divisor or handle the zero case before performing the operation.');
   }
 
-  function isZero(node: Node): boolean {
-    if (numberLiteral(node, true) === 0) return true;
-    while (node.name === 'ParenthesizedExpression' && parts(node).length === 3) node = parts(node)[1];
-    if (node.name !== 'BinaryExpression') return false;
-    const [left, op, right] = parts(node);
-    if (!left || !op || !right) return false;
-    const a = numberLiteral(left);
-    const b = numberLiteral(right);
-    if (a === undefined || b === undefined || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return false;
-    switch (read(op)) {
-      case '-': return a === b;
-      case '+': return a === -b;
-      case '*': return a === 0 || b === 0;
-      default: return false;
+  function constantInteger(node: Node, depth = 0): bigint | undefined {
+    if (depth >= 12) return;
+    node = ungroup(node);
+    if (node.name === 'Number') {
+      const raw = read(node).replaceAll('_', '');
+      if (raw.length <= 128 && /^(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw)) return BigInt(raw);
+      return;
     }
+    if (node.name === 'UnaryExpression') {
+      const [op, operand] = parts(node);
+      if (!op || !operand || !['+', '-'].includes(read(op))) return;
+      const value = constantInteger(operand, depth + 1);
+      return value === undefined ? undefined : read(op) === '-' ? -value : value;
+    }
+    if (node.name !== 'BinaryExpression') return;
+    const [left, op, right] = parts(node);
+    if (!left || !op || !right || !['+', '-', '*'].includes(read(op))) return;
+    const a = constantInteger(left, depth + 1);
+    const b = constantInteger(right, depth + 1);
+    if (a === undefined || b === undefined || a.toString().length > 128 || b.toString().length > 128) return;
+    return read(op) === '+' ? a + b : read(op) === '-' ? a - b : a * b;
   }
 
   function refine(state: Facts, name: string, nonempty: boolean) {

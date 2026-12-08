@@ -1,0 +1,126 @@
+type Diagnostic = readonly [id: string, line: number];
+type Example = readonly [name: string, code: string, expected?: Diagnostic];
+type Pair = readonly [name: string, snippet: (n: number, variant: number) => readonly [string, string], expected: Diagnostic];
+
+// Each pair has a manually specified diagnostic and a valid counterpart. Variants
+// change operators, types, or syntax where applicable, as well as input values.
+const python: Pair[] = [
+  ['exception types joined with or', n => [`try:\n    result = int("batch-${n}")\nexcept ValueError or TypeError:\n    result = 0`, `try:\n    result = int("batch-${n}")\nexcept (ValueError, TypeError):\n    result = 0`], ['PY013', 3]],
+  ['exception types joined with and', n => [`try:\n    result = int("tag-${n}")\nexcept (ValueError and TypeError) as err:\n    result = 0`, `try:\n    result = int("tag-${n}")\nexcept (ValueError, TypeError) as err:\n    result = 0`], ['PY013', 3]],
+  ['duplicate text keys', (n,i) => [`row = {\n    "key-${n}": ${i},\n    'key-${n}': ${n},\n}`, `row = {\n    "key-${n}": ${i},\n    'other-${n}': ${n},\n}`], ['PY014', 3]],
+  ['duplicate integer keys in different bases', n => [`lookup = {${n}: "first", 0x${n.toString(16)}: "second"}`, `lookup = {${n}: "first", 0x${(n+1).toString(16)}: "second"}`], ['PY014', 1]],
+  ['duplicate negative keys', n => [`lookup = {(-${n}): "left", -${n}: "right"}`, `lookup = {(-${n}): "left", ${n}: "right"}`], ['PY014', 1]],
+  ['out-of-range text literal', (n,i) => [`char = ("entry-${n}")[${n+i}]`, `char = ("entry-${n}")[-1]`], ['PY012', 1]],
+  ['out-of-range bytes literal', n => [`byte = b"packet-${n}"[-${n}]`, `byte = b"packet-${n}"[2]`], ['PY012', 1]],
+  ['concatenated string index', n => [`char = ("part" "-${n}")[${n}]`, `char = ("part" "-${n}")[4]`], ['PY012', 1]],
+  ['nested arithmetic divisor', (n,i) => [`def share(count):\n    return count ${['/', '//', '%'][i%3]} ((${n}+2) - (${n}+2))`, `def share(count):\n    return count ${['/', '//', '%'][i%3]} ((${n}+2) - ${n})`], ['PY011', 2]],
+  ['calculated literal index', n => [`entry = (${n}, ${n+1}, ${n+2})[(${n} - ${n}) + 3]`, `entry = (${n}, ${n+1}, ${n+2})[(${n} - ${n}) + 2]`], ['PY012', 1]],
+  ['wrong string-number formatting', (n,i) => [`size = +${n}\nlabel = ${i%2 ? 'size + " units"' : '"units: " + size'}`, `size = +${n}\nlabel = f"units: {size}"`], ['PY007', 2]],
+  ['empty denominator from slice filter', n => [`def summarize(rows):\n    subset = [x for x in rows if x % ${n} == 0]\n    return 5 / len(subset)`, `def summarize(rows):\n    subset = [x for x in rows if x % ${n} == 0]\n    return subset and 5 / len(subset)`], ['PY005', 3]],
+  ['live mapping mutation through a view', n => [`rows = {"batch-${n}": 0}\nfor key, value in rows.items():\n    del rows[key]`, `rows = {"batch-${n}": 0}\nfor key, value in list(rows.items()):\n    del rows[key]`], ['PY009', 3]],
+  ['sets can change size during iteration', n => [`batch = {${n}, ${n+2}}\nfor choice in batch:\n    batch.discard(choice)`, `batch = {${n}, ${n+2}}\nfor choice in batch.copy():\n    batch.discard(choice)`], ['PY009', 3]],
+  ['condition assignment versus comparison', n => [`def completed(state):\n    if state = ${n}:\n        return True`, `def completed(state):\n    if state == ${n}:\n        return True`], ['PY006', 2]],
+  ['typed mutable default', n => [`def record(seen: set = {${n}}):\n    seen.add(${n+1})`, `def record(seen: set | None = None):\n    if seen is None:\n        seen = {${n}}\n    seen.add(${n+1})`], ['PY001', 1]],
+  ['range includes list length', n => [`def process(queue):\n    for k in range(1 + len(queue)):\n        print(queue[k], ${n})`, `def process(queue):\n    for k in range(len(queue)):\n        print(queue[k], ${n})`], ['PY004', 2]],
+  ['shared class storage', n => [`class Audit:\n    history = [${n}]\n    def record(self, key):\n        self.history.append(key)`, `class Audit:\n    def __init__(self):\n        self.history = [${n}]\n    def record(self, key):\n        self.history.append(key)`], ['PY008', 2]],
+  ['copied export versus alias', n => [`class Report:\n    def export(self):\n        data = self.rows\n        data["version"] = ${n}\n        return data`, `class Report:\n    def export(self):\n        data = self.rows.copy()\n        data["version"] = ${n}\n        return data`], ['PY010', 4]],
+  ['bare handler versus targeted handler', n => [`try:\n    data = float("item-${n}")\nexcept:\n    data = 0`, `try:\n    data = float("item-${n}")\nexcept ValueError:\n    data = 0`], ['PY002', 3]],
+  ['enumeration skips shifted values', n => [`def trim(entries):\n    for i, entry in enumerate(entries):\n        if entry == ${n}:\n            entries.pop(i)`, `def trim(entries):\n    for entry in entries[:]:\n        if entry == ${n}:\n            entries.remove(entry)`], ['PY003', 4]],
+  ['division assignment through mapping', n => [`data = {"score": ${n}}\ndata["score"] %= (${n} - ${n})`, `data = {"score": ${n}}\ndata["score"] %= (${n} + 1)`], ['PY011', 2]],
+  ['dictionary keys around unpack', n => [`def build(defaults):\n    return {"id-${n}": 2, **defaults, "id-${n}": 3}`, `def build(defaults):\n    return {"id-${n}": 2, **defaults, "category-${n}": 3}`], ['PY014', 2]],
+  ['duplicate keys after computed integer', n => [`data = {${n}+1: "new", ${n+1}: "old"}`, `data = {${n}+1: "new", ${n+2}: "old"}`], ['PY014', 1]],
+  ['escape sequences in string bounds', n => [`char = "item\\n${n}"[${n}]`, `char = "item\\n${n}"[4]`], ['PY012', 1]],
+];
+
+const cpp: Pair[] = [
+  ['boolean assignment in if', (n,i) => [`int run(bool active) {\n    if (active = ${i%2===0}) return ${n};\n    return 0;\n}`, `int run(bool active) {\n    if (active == ${i%2===0}) return ${n};\n    return 0;\n}`], ['CPP005',2]],
+  ['boolean assignment in while', n => [`void run(bool active) {\n    while (active = false) emit(${n});\n}`, `void run(bool active) {\n    while ((active = read(${n}))) emit(${n});\n}`], ['CPP005',2]],
+  ['boolean assignment in do while', n => [`void run(bool active) {\n    do { emit(${n}); } while (active = false);\n}`, `void run(bool active) {\n    do { emit(${n}); } while (active == false);\n}`], ['CPP005',2]],
+  ['unique pointer scalar deleter owns an array', (n,i) => {const type=['int','long','double','char'][i%4]; return [`auto run() {\n    return std::unique_ptr<${type}>(new ${type}[${n}]);\n}`, `auto run() {\n    return std::unique_ptr<${type}[]>(new ${type}[${n}]);\n}`];}, ['CPP006',2]],
+  ['shared pointer scalar deleter owns an array', (n,i) => {const type=['float','short','int','long'][i%4]; return [`void run() {\n    std::shared_ptr<${type}> data{new ${type}[${n}]};\n}`, `void run() {\n    std::shared_ptr<${type}[]> data{new ${type}[${n}]};\n}`];}, ['CPP006',2]],
+  ['array deleter owns a scalar', n => [`void run() {\n    std::unique_ptr<int[]> data{new int(${n})};\n}`, `void run() {\n    std::unique_ptr<int> data{new int(${n})};\n}`], ['CPP006',2]],
+  ['explicit custom array deleter', n => [`void run() {\n    std::shared_ptr<double> data(new double[${n}]);\n}`, `void run() {\n    std::shared_ptr<double> data(new double[${n}], [](double* p) { delete[] p; });\n}`], ['CPP006',2]],
+  ['bitwise and produces zero', n => [`int run() { return ${n} / (${n} & 0); }`, `int run() { return ${n} / (${n} | 1); }`], ['CPP003',1]],
+  ['right shift produces zero', n => [`long run() { return ${n}L % (${n} >> 12); }`, `long run() { return ${n}L % (${n} >> 1); }`], ['CPP003',1]],
+  ['character arithmetic divisor', (n,i) => {const ch=String.fromCharCode(65+i%26); return [`int run() { return ${n} / ('${ch}' - '${ch}'); }`, `int run() { return ${n} / ('${ch}' - '\\0'); }`];}, ['CPP003',1]],
+  ['type of nested integer expression', n => [`int run(int count) { return (count + ${n}) / 0; }`, `double run(double count) { return (count + ${n}) / 0; }`], ['CPP003',1]],
+  ['division through explicit integer cast', n => [`int run(double count) { return static_cast<int>(count + ${n}) / 0; }`, `double run(double count) { return static_cast<double>(count + ${n}) / 0; }`], ['CPP003',1]],
+  ['C++ array literal subscript', n => [`int run() { return std::array<int, 2>{${n}, ${n+1}}[2]; }`, `int run() { return std::array<int, 2>{${n}, ${n+1}}[1]; }`], ['CPP007',1]],
+  ['less-than length versus inclusive', n => [`void run(const std::vector<int>& data) {\n    for (std::size_t i=0; i <= data.size(); ++i) emit(data[i], ${n});\n}`, `void run(const std::vector<int>& data) {\n    for (std::size_t i=0; i < data.size(); ++i) emit(data[i], ${n});\n}`], ['CPP001',2]],
+  ['reversed bound and qualified member', n => [`struct Reader {\n    std::vector<int> data;\n    void run() { for (int i=0; this->data.size() >= i; i++) emit(this->data.at(i), ${n}); }\n};`, `struct Reader {\n    std::vector<int> data;\n    void run() { for (int i=0; this->data.size() > i; i++) emit(this->data.at(i), ${n}); }\n};`], ['CPP001',3]],
+  ['zero bound for countdown', n => [`void run() {\n    for (std::size_t i=${n}; i >= 0U; i--) emit(i);\n}`, `void run() {\n    for (std::size_t i=${n}; i > 0U; i--) emit(i);\n}`], ['CPP004',2]],
+  ['assignment countdown vs signed', n => [`void run() {\n    for (unsigned long long i=${n}; 0<=i; i=i-1) emit(i);\n}`, `void run() {\n    for (long long i=${n}; 0<=i; i=i-1) emit(i);\n}`], ['CPP004',2]],
+  ['manual allocation versus make unique', n => [`auto run() { return new int(${n}); }`, `auto run() { return std::make_unique<int>(${n}); }`], ['CPP002',1]],
+  ['placement allocation vs ordinary allocation', n => [`void run(void* p) { auto value = new int(${n}); emit(value); }`, `void run(void* p) { auto value = new (p) int(${n}); emit(value); }`], ['CPP002',1]],
+  ['same spelling inside raw string', n => [`int run() { return ${n} % 0x0; }`, `auto guide = R"note(return ${n} % 0x0;)note";`], ['CPP003',1]],
+  ['division compound assignment type', n => [`long run(long amount) { amount %= (${n} - ${n}); return amount; }`, `long run(long amount) { amount %= (${n} - 1); return amount; }`], ['CPP003',1]],
+  ['array at guarded terminal index', n => [`void run(std::vector<int>& v) {\n    for (int i=0; i<=v.size(); ++i) emit(v.at(i), ${n});\n}`, `void run(std::vector<int>& v) {\n    for (int i=0; i<=v.size(); ++i) { if (i==v.size()) break; emit(v.at(i), ${n}); }\n}`], ['CPP001',2]],
+  ['wrap a smart pointer without extra owners', n => [`void run() { std::unique_ptr<int[]> data(new int(${n})); }`, `void run() { std::unique_ptr<int[]> data(new int[${n}]); }`], ['CPP006',1]],
+  ['size bound with an independent diagnostic', n => [`void run(std::vector<int>& v, bool debug) {\n    for (int i=0; i<=v.size(); ++i) { if (debug) log(${n}); emit(v[i]); }\n}`, `void run(std::vector<int>& v, bool debug) {\n    for (int i=0; i<=v.size(); ++i) { if (debug) log(${n}); emit(i); }\n}`], ['CPP001',2]],
+  ['bitwise remainder differs from floating division', n => [`int run() { return ${n} % (${n} ^ ${n}); }`, `double run() { return ${n}.0 / (${n} ^ ${n}); }`], ['CPP003',1]],
+];
+
+const java: Pair[] = [
+  ['fresh string compared by identity', n => [`class Frame {\n    boolean check(String id) { return new String("row-${n}") == id; }\n}`, `class Frame {\n    boolean check(String id) { return ("row-${n}").equals(id); }\n}`], ['JAVA001',2]],
+  ['negative index in a new array', n => [`class Frame {\n    int first() { return (new int[${n}])[-1]; }\n}`, `class Frame {\n    int first() { return (new int[${n}])[0]; }\n}`], ['JAVA006',2]],
+  ['index equal to new array length', n => [`class Frame {\n    long get() { return (new long[${n}])[${n}]; }\n}`, `class Frame {\n    long get() { return (new long[${n}])[${n-1}]; }\n}`], ['JAVA006',2]],
+  ['new array initializer index', n => [`class Frame {\n    int get() { return new int[]{${n}, ${n+1}}[2]; }\n}`, `class Frame {\n    int get() { return new int[]{${n}, ${n+1}}[1]; }\n}`], ['JAVA006',2]],
+  ['multidimensional array outer length', n => [`class Frame {\n    int[] get() { return (new int[2][${n}])[2]; }\n}`, `class Frame {\n    int[] get() { return (new int[2][${n}])[1]; }\n}`], ['JAVA006',2]],
+  ['constant array index expression', n => [`class Frame {\n    int get() { return (new int[${n}])[(${n}-${n})-1]; }\n}`, `class Frame {\n    int get() { return (new int[${n}])[(${n}-${n})+1]; }\n}`], ['JAVA006',2]],
+  ['integer expression divided by zero', n => [`class Frame {\n    int get(int count) { return (count + ${n}) / 0; }\n}`, `class Frame {\n    double get(double count) { return (count + ${n}) / 0; }\n}`], ['JAVA005',2]],
+  ['integer cast divided by zero', n => [`class Frame {\n    int get(double count) { return (int)(count + ${n}) / 0; }\n}`, `class Frame {\n    double get(double count) { return (double)(count + ${n}) / 0; }\n}`], ['JAVA005',2]],
+  ['char math divisor', (n,i) => {const ch=String.fromCharCode(65+i%26); return [`class Frame { int get() { return ${n} / ('${ch}' - '${ch}'); } }`, `class Frame { int get() { return ${n} / ('${ch}' - '\\0'); } }`];}, ['JAVA005',1]],
+  ['right shift collapses divisor', n => [`class Frame { int get() { return ${n} % (${n} >> 12); } }`, `class Frame { int get() { return ${n} % (${n} >> 1); } }`], ['JAVA005',1]],
+  ['bitwise zero divisor', n => [`class Frame { int get() { return ${n} % (${n} & 0); } }`, `class Frame { int get() { return ${n} % (${n} | 1); } }`], ['JAVA005',1]],
+  ['fresh array compared by identity', n => [`class Frame {\n    boolean check(int[] items) { return new int[${n}] == items; }\n}`, `class Frame {\n    boolean check(int[] items) { return items == null || items.length == ${n}; }\n}`], ['JAVA007',2]],
+  ['two separately allocated arrays', n => [`class Frame {\n    boolean check() { return new int[]{${n}} != new int[]{${n}}; }\n}`, `class Frame {\n    boolean check() { return !java.util.Arrays.equals(new int[]{${n}}, new int[]{${n}}); }\n}`], ['JAVA007',2]],
+  ['comparison using an assigned shared reference', n => [`class Frame {\n    boolean check(int[] items) { return items == (new int[]{${n}}); }\n}`, `class Frame {\n    boolean check(int[] items) { int[] same = items; return items == same && items.length < ${n}; }\n}`], ['JAVA007',2]],
+  ['String constructor result and literal', n => [`class Frame {\n    boolean check() { return "item-${n}" == new String("item-${n}"); }\n}`, `class Frame {\n    boolean check() { return "item-${n}".equals(new String("item-${n}")); }\n}`], ['JAVA001',2]],
+  ['nested inclusive array lookup', n => [`class Frame {\n    void read(int[] data) {\n        for (int i=0; data.length>=i; i+=1) System.out.println((data)[(i)] + ${n});\n    }\n}`, `class Frame {\n    void read(int[] data) {\n        for (int i=0; data.length>i; i+=1) System.out.println((data)[(i)] + ${n});\n    }\n}`], ['JAVA003',3]],
+  ['for condition assignment with a variable initializer', n => [`class Frame {\n    void read(boolean active) {\n        for (int i=${n}; active = true; i++) break;\n    }\n}`, `class Frame {\n    void read(boolean active) {\n        for (int i=${n}; active == true; i++) break;\n    }\n}`], ['JAVA004',3]],
+  ['catch is empty across lines', n => [`class Frame {\n    void read() {\n        try { Integer.parseInt("slot-${n}"); }\n        catch (NumberFormatException ex) {\n        }\n    }\n}`, `class Frame {\n    void read() {\n        try { Integer.parseInt("slot-${n}"); }\n        catch (NumberFormatException ex) { System.err.println(ex); }\n    }\n}`], ['JAVA002',4]],
+  ['typed integral remainder assignment', n => [`class Frame {\n    long get(long count) { count %= (${n} - ${n}); return count; }\n}`, `class Frame {\n    long get(long count) { count %= (${n} - 1); return count; }\n}`], ['JAVA005',2]],
+  ['string comparison and compile-time interning', n => [`class Frame {\n    boolean check(String v) { return v != "batch-${n}"; }\n}`, `class Frame {\n    boolean check() { return "batch-${n}" != "batch-${n}"; }\n}`], ['JAVA001',2]],
+  ['list get uses size as terminal index', n => [`class Frame {\n    void read(java.util.List<Integer> rows) {\n        for(int k=0;k<=rows.size();++k) System.out.println(rows.get(k) + ${n});\n    }\n}`, `class Frame {\n    void read(java.util.List<Integer> rows) {\n        for(int k=0;k<=rows.size();++k) System.out.println(k<rows.size() ? rows.get(k) : ${n});\n    }\n}`], ['JAVA003',3]],
+  ['plain do assignment vs explicit assignment', n => [`class Frame {\n    void read(boolean flag) { do { System.out.println(${n}); } while (flag = false); }\n}`, `class Frame {\n    void read(boolean flag) { do { System.out.println(${n}); } while ((flag = false)); }\n}`], ['JAVA004',2]],
+  ['array access after nested parentheses', n => [`class Frame {\n    String get() { return ((new String[${n}]))[${n+2}]; }\n}`, `class Frame {\n    String get() { return ((new String[${n}]))[1]; }\n}`], ['JAVA006',2]],
+  ['array index in different radix', n => [`class Frame {\n    byte get() { return (new byte[${n}])[0x${n.toString(16)}]; }\n}`, `class Frame {\n    byte get() { return (new byte[${n}])[0x${(n-1).toString(16)}]; }\n}`], ['JAVA006',2]],
+  ['fresh String inequality with the constructor on left', n => [`class Frame {\n    boolean check(String item) { return new String("item ${n}") != item; }\n}`, `class Frame {\n    boolean check(String item) { return !("item ${n}").equals(item); }\n}`], ['JAVA001',2]],
+];
+
+const javascript: Pair[] = [
+  ['typeof compared with the undefined value', (n,i) => [`function check() { return typeof marker ${i%2 ? '!==' : '==='} undefined ? ${n} : 0; }`, `function check() { return typeof marker ${i%2 ? '!==' : '==='} "undefined" ? ${n} : 0; }`], ['JS007',1]],
+  ['undefined on left of typeof comparison', n => [`const known = typeof records === undefined;\nconst version = ${n};`, `const known = "undefined" === typeof records;\nconst version = ${n};`], ['JS007',1]],
+  ['typeof compared with void', n => [`const known = (typeof records) === (void ${n});`, `const known = (typeof records) === "undefined" && ${n} > 0;`], ['JS007',1]],
+  ['chained ascending comparison', (n,i) => {const op=i%2?'<=':'<'; return [`function range(x) { return ${n} ${op} x ${op} ${n+8}; }`, `function range(x) { return ${n} ${op} x && x ${op} ${n+8}; }`];}, ['JS008',1]],
+  ['chained descending comparison', n => [`function range(x) { return (${n+8} > x) >= ${n}; }`, `function range(x) { return (${n+8} > x) && x >= ${n}; }`], ['JS008',1]],
+  ['optional access broken by grouping', n => [`function width(row) { return (row?.cell).width + ${n}; }`, `function width(row) { return row?.cell?.width + ${n}; }`], ['JS009',1]],
+  ['optional member followed by unsafe computed access', n => [`function item(row) { return (row?.entries)[${n}]; }`, `function item(row) { return (row?.entries)?.[${n}]; }`], ['JS009',1]],
+  ['optional member followed by unsafe call', n => [`function open(row) { return (row?.handler)(${n}); }`, `function open(row) { return row?.handler?.(${n}); }`], ['JS009',1]],
+  ['nested parentheses break optional access', n => [`function get(row) { return ((row?.entries)).length + ${n}; }`, `function get(row) { return ((row?.entries))?.length + ${n}; }`], ['JS009',1]],
+  ['NaN builtin seen from a separate block', n => [`function check(value) {\n    { const NaN = ${n}; sink(NaN); }\n    return value === NaN;\n}`, `function check(value) {\n    { const NaN = ${n}; return value === NaN; }\n}`], ['JS006',3]],
+  ['NaN bracket member', n => [`function check(value) { return value !== Number["NaN"] && ${n} > 0; }`, `function check(value) { return !Number.isNaN(value) && ${n} > 0; }`], ['JS006',1]],
+  ['explicit Number shadowing', n => [`function check(value) { return Number.NaN != value && ${n} > 0; }`, `function check(value) { const Number = {NaN: ${n}}; return Number.NaN !== value; }`], ['JS006',1]],
+  ['boolean followed by automatic semicolon', n => [`function open(x) {\n    return\n    x > ${n};\n}`, `function open(x) {\n    return x > ${n};\n}`], ['JS004',2]],
+  ['call dropped across comment and line break', n => [`function click(fn) {\n    return /*\n    response */ fn(${n});\n}`, `function click(fn) {\n    return /* response */ fn(${n});\n}`], ['JS004',2]],
+  ['array identity compared against fresh array', n => [`function empty(x) { return x === [${n}]; }`, `function empty(x) { return Array.isArray(x) && x.length === 1 && x[0] === ${n}; }`], ['JS005',1]],
+  ['loose equality versus intended nullish check', n => [`function check(value) { return value == ${n}; }`, `function check(value) { return ${n} > 0 && value == null; }`], ['JS001',1]],
+  ['identifier undefined shadowed by block let', n => [`function check(value) {\n    { let undefined = ${n}; return value == undefined; }\n}`, `function check(value) {\n    { let undefined = ${n}; sink(undefined); }\n    return value == undefined;\n}`], ['JS001',2]],
+  ['in-bound versus inclusive count', n => [`function update(rows) {\n    for (let i=0;i<=rows.length;i++) store(rows[i], ${n});\n}`, `function update(rows) {\n    for (let i=0;i<rows.length;i++) store(rows[i], ${n});\n}`], ['JS003',2]],
+  ['reversed length and accesses', n => [`function update(rows) {\n    for (let i=0;rows.length>=i;++i) store(rows[(i)], ${n});\n}`, `function update(rows) {\n    for (let i=0;rows.length>=i;++i) store(i, ${n});\n}`], ['JS003',2]],
+  ['regex reference is always new', n => [`function test(pattern) { return pattern === /item-${n}/; }`, `function test(pattern) { return pattern.test("item-${n}"); }`], ['JS005',1]],
+  ['fresh function compared by identity', n => [`function test(handler) { return handler === (() => ${n}); }`, `function test(handler) { return handler() === ${n}; }`], ['JS005',1]],
+  ['optional member mixed with fallback', n => [`function get(row) { return (row?.data).count ?? ${n}; }`, `function get(row) { return (row?.data ?? {}).count ?? ${n}; }`], ['JS009',1]],
+  ['typeof comparison in interpolation', n => [`const info = \`batch ${n}: \${typeof marker === undefined}\`;`, `const info = \`batch ${n}: \${typeof marker === "undefined"}\`;`], ['JS007',1]],
+  ['comparison and shadowed Number built-in', n => [`function check(a) {\n    { const Number = {NaN: ${n}}; sink(Number); }\n    return a === Number.NaN;\n}`, `function check(a) {\n    { const Number = {NaN: ${n}}; return a === Number.NaN; }\n}`], ['JS006',3]],
+  ['var inside block versus const', n => [`function flush(active) {\n    if (active) { var records = ${n}; sink(records); }\n}`, `function flush(active) {\n    if (active) { const records = ${n}; sink(records); }\n}`], ['JS002',2]],
+];
+
+export const corpus = Object.fromEntries(Object.entries({python, cpp, java, javascript}).map(([language, patterns]) => [
+  language,
+  patterns.flatMap(([name, make, expected]) => Array.from({length: 50}, (_, i) => {
+    const [defect, control] = make(100 + i * 7, i);
+    const entries: Example[] = [[name + ' defect ' + i, defect, expected], [name + ' control ' + i, control]];
+    return entries;
+  }).flat()),
+])) as Record<'python' | 'cpp' | 'java' | 'javascript', Example[]>;

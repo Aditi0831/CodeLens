@@ -18,6 +18,21 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     explanation: 'An unsigned index is always at least zero. Decrementing it at zero wraps to the largest value, so this condition never ends the loop.',
     fix: 'Count down with a strict positive bound, or use a signed index if you need to stop at -1.',
   },
+  CPP005: {
+    title: 'Boolean assignment used as a condition',
+    explanation: 'The condition sets the variable to a boolean literal and tests that literal. This can make the branch always or never run.',
+    fix: 'Use a comparison or test the variable directly. Put an intentional assignment on its own line.',
+  },
+  CPP006: {
+    title: 'Smart pointer deleter does not match allocation',
+    explanation: 'A scalar allocation requires delete, while an array allocation requires delete[]. This ownership declaration selects the wrong default deleter.',
+    fix: 'Match the smart pointer type to the allocation, or use a container or a matching make_unique or make_shared overload.',
+  },
+  CPP007: {
+    title: 'Index outside a fixed-size array',
+    explanation: 'The constant index falls outside this std::array.',
+    fix: 'Use an index from zero through size minus one, or check the index before accessing the array.',
+  },
   JAVA004: {
     title: 'Boolean assignment used as a condition',
     explanation: 'This condition assigns a boolean literal and then tests the assigned value. It can make the branch always or never run.',
@@ -27,6 +42,16 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     title: 'Integer division or remainder by zero',
     explanation: 'Java integer division and remainder by zero raise ArithmeticException.',
     fix: 'Use the intended nonzero divisor. If zero is possible, handle it before dividing.',
+  },
+  JAVA006: {
+    title: 'Index outside a newly created array',
+    explanation: 'The constant index falls outside the array and raises ArrayIndexOutOfBoundsException.',
+    fix: 'Use an index from zero through length minus one, or check the index before accessing the array.',
+  },
+  JAVA007: {
+    title: 'Identity comparison with a newly created array',
+    explanation: 'The new array is a distinct object. Comparing its reference with another array cannot compare their elements.',
+    fix: 'Use Arrays.equals for elements or Arrays.deepEquals for nested arrays when comparing contents.',
   },
   JS004: {
     title: 'Return value lost after line break',
@@ -42,6 +67,21 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     title: 'Equality comparison with NaN',
     explanation: 'NaN is unequal to every value, including itself. Equality cannot determine whether a value is NaN.',
     fix: 'Use Number.isNaN(value), or negate that check if you want to reject NaN.',
+  },
+  JS007: {
+    title: 'typeof compared with the undefined value',
+    explanation: 'typeof returns a string. Comparing it with the value undefined cannot detect a missing variable.',
+    fix: 'Compare the result with the string "undefined".',
+  },
+  JS008: {
+    title: 'Chained JavaScript comparison',
+    explanation: 'The first comparison returns a boolean. The next comparison uses that boolean instead of the original value.',
+    fix: 'Write the comparisons separately and combine them with && to check a range.',
+  },
+  JS009: {
+    title: 'Grouping ends the optional chain',
+    explanation: 'The grouped optional expression can evaluate to undefined. The following access or call is unconditional and can throw TypeError.',
+    fix: 'Continue the optional chain with ?., or handle the missing value before using it.',
   },
 };
 
