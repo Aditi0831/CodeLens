@@ -48,6 +48,59 @@ const studentStats = [
 ].join('\n');
 
 describe('Python review evidence', () => {
+  const inventory = [
+    'class InventoryManager:',
+    '    items = {}',
+    '',
+    '    def __init__(self, store_name):',
+    '        self.store_name = store_name',
+    '',
+    '    def add_stock(self, item_name, quantity):',
+    '        if item_name in self.items:',
+    '            self.items[item_name] += quantity',
+    '        else:',
+    '            self.items[item_name] = quantity',
+    '',
+    '    def clear_out_of_stock(self):',
+    '        for item, qty in self.items.items():',
+    '            if qty <= 0:',
+    '                del self.items[item]',
+    '',
+    '    def export_backup(self):',
+    '        backup = self.items',
+    '        backup["backup_store"] = self.store_name',
+    '        return backup',
+  ].join('\n');
+
+  it('reports three distinct inventory issues with exact source lines', () => {
+    const expected = [['PY008', 2], ['PY009', 16], ['PY010', 20]];
+    expect(review(inventory).map(f => [f.rule_id, f.start_line])).toEqual(expected);
+    const renamed = inventory.replaceAll('InventoryManager', 'Tracker').replaceAll('self.items', 'tracker.stock')
+      .replaceAll('    items = {}', '    stock = {}').replaceAll('self', 'tracker').replaceAll('backup', 'exported');
+    expect(review(renamed).map(f => [f.rule_id, f.start_line])).toEqual(expected);
+  });
+
+  it('leaves per-instance collections, snapshot iteration and copied exports alone', () => {
+    const corrected = inventory.replace('    items = {}\n\n', '')
+      .replace('        self.store_name = store_name', '        self.store_name = store_name\n        self.items = {}')
+      .replace('in self.items.items():', 'in list(self.items.items()):')
+      .replace('backup = self.items', 'backup = self.items.copy()');
+    expect(ruleIds(corrected)).toEqual([]);
+  });
+
+  it.each([
+    ['parameter with a live view', 'def clean(records):\n    alias = records\n    for key in alias.keys():\n        records.pop(key)'],
+    ['direct local dictionary iteration', 'd = {"x": 1}\nfor key in d:\n    del d[key]'],
+    ['a set iterator', 'values = {1, 2}\nfor value in values:\n    values.discard(value)'],
+    ['per-instance dictionary with a direct iterator', 'class Box:\n    def __init__(self):\n        self.data = {}\n    def trim(self):\n        for key in self.data:\n            del self.data[key]'],
+  ])('detects resizing through %s', (_name, code) => {
+    expect(ruleIds(code)).toEqual(['PY009']);
+  });
+
+  it('does not treat an intentionally shared ClassVar as accidental', () => {
+    expect(ruleIds('class Cache:\n    records: ClassVar[dict] = {}\n    def clear(self):\n        self.records.clear()')).toEqual([]);
+  });
+
   it('reports all five findings even when a condition has invalid syntax', () => {
     const expected = [['PY001', 1], ['PY004', 3], ['PY005', 6], ['PY006', 8], ['PY007', 15]];
     const findings = review(studentStats);
@@ -150,6 +203,12 @@ describe('Python review evidence', () => {
     ['text conversion and formatting', 'n = 2\nprint("Count: " + str(n), f"Count: {n}")'],
     ['division of unknown types', 'def label(value):\n    result = value / len(items)\n    return "Result: " + result'],
     ['reassignment in a condition', 'n = 1\nif (n := "done"):\n    pass\nprint("Value: " + n)'],
+    ['existing dictionary key updates', 'd = {"x": 1}\nfor key in d:\n    d[key] += 1'],
+    ['dictionary deletion followed by an unconditional break', 'd = {"x": 1}\nfor key in d:\n    del d[key]\n    break'],
+    ['dictionary copy iterator', 'd = {"x": 1}\nfor key in d.copy():\n    del d[key]'],
+    ['different object after rebinding', 'for key in obj.data.keys():\n    obj = other\n    obj.data.pop(key)'],
+    ['dictionary alias rebound before editing', 'class Box:\n    def snapshot(self):\n        out = self.data\n        out = dict(out)\n        out["label"] = "x"\n        return out'],
+    ['class collection shadowed before mutation', 'class B:\n    field = []\n    def reset(this):\n        this.field = []\n        this.field.append(1)'],
   ])('avoids false positives for %s', (_name, code) => {
     expect(ruleIds(code)).toEqual([]);
   });

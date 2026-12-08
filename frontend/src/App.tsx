@@ -322,7 +322,7 @@ export default function App() {
         {browserOnly && findings !== null && <h3 className="rules-title">Rule checks</h3>}
         {browserOnly && findings?.some(item => item.rule_id === 'PY006') &&
           <p className="notice">Fix the Python syntax errors first, then run the review again. CodeLens also checks the code it can analyze.</p>}
-        {findings?.length === 0 && !artifact && job?.status !== 'failed' && <p>No findings from the checks that ran.</p>}
+        {findings?.length === 0 && !artifact && job?.status !== 'failed' && <p>No issues matched the available checks. Other bugs may still be present.</p>}
         {findings?.map(item => <FindingCard key={item.id} finding={item} selected={selected === item.id}
           onSelect={() => inspectFinding(item)}
           onFeedback={verdict => void perform(() => feedback(item.id, verdict))} />)}

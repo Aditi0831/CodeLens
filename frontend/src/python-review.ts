@@ -1,4 +1,5 @@
 import { parser } from '@lezer/python';
+import { inspectPythonCollections } from './python-collections';
 import type { Finding } from './types';
 
 type Node = NonNullable<ReturnType<typeof parser.parse>['topNode']>;
@@ -455,5 +456,6 @@ export function checkPython(original: string, path: string): Finding[] {
   }
 
   for (const {body, state} of scopes) scanBody(body, state);
+  inspectPythonCollections(root, { read, parts, descendants, hasError, report });
   return [...output.values()].sort((a, b) => a.start_line - b.start_line);
 }
