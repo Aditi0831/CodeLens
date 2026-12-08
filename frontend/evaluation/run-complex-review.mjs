@@ -3,11 +3,14 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'vite';
 import { complexProgram } from './complex-programs.mjs';
 
-const [output, sizeArg = '250000', onlyLanguage] = process.argv.slice(2);
+const [output, sizeArg = '250000', onlyLanguage, shardArg = '0', shardsArg = '1'] = process.argv.slice(2);
 const count = Number(sizeArg);
+const shard = Number(shardArg);
+const shards = Number(shardsArg);
 const names = {python: 'report.py', cpp: 'report.cpp', java: 'Report.java', javascript: 'report.js'};
-if (!output || !Number.isSafeInteger(count) || count < 2 || (onlyLanguage && !Object.hasOwn(names, onlyLanguage))) {
-  throw new Error('Usage: node evaluation/run-complex-review.mjs <output.json> [cases-per-language] [language]');
+if (!output || !Number.isSafeInteger(count) || count < 2 || (onlyLanguage && !Object.hasOwn(names, onlyLanguage)) ||
+    !Number.isSafeInteger(shards) || !Number.isSafeInteger(shard) || shard < 0 || shard >= shards || (shards > 1 && !onlyLanguage)) {
+  throw new Error('Usage: node evaluation/run-complex-review.mjs <output.json> [cases-per-language] [language] [shard-index] [shard-count]');
 }
 const inputData = file => JSON.parse(readFileSync(new URL('../../evaluation/data/' + file, import.meta.url), 'utf8'));
 const upstream = inputData('upstream-snippets.json');
@@ -30,7 +33,7 @@ try {
   }
   for (const language of onlyLanguage ? [onlyLanguage] : Object.keys(names)) {
     const seen = new Set();
-    const fingerprint = createHash('sha256');
+    let fingerprint = createHash('sha256');
     const remember = source => {
       const digest = hash(source);
       if (seen.has(digest) || publishedSource.has(digest)) return false;
@@ -78,7 +81,17 @@ try {
       caseResults.upstream.push({repo: project.repo, commit: project.commit, files, lines, findings});
     }
     if (caseResults.total >= count) throw new Error('Use a case limit larger than the collected upstream inputs');
-    for (let index = 0; caseResults.total < count; index++) {
+    const generatedCount = count - caseResults.total;
+    if (shard !== 0) {
+      caseResults.total = 0;
+      caseResults.historicalInputs = 0;
+      caseResults.upstream = [];
+      caseResults.historical = [];
+      fingerprint = createHash('sha256');
+    }
+    const firstIndex = Math.floor(generatedCount * shard / shards);
+    const endIndex = Math.floor(generatedCount * (shard + 1) / shards);
+    for (let index = firstIndex; index < endIndex; index++) {
       const {source, expected, lines} = complexProgram(language, index);
       if (lines.length < 70 || (index % 2 === 0 && !expected.length)) throw new Error('Incomplete generated program');
       if (!remember(source)) throw new Error('Repeated generated program: ' + language + ':' + index);
@@ -106,6 +119,8 @@ try {
     }
     for (const digest of seen) publishedSource.add(digest);
     caseResults.fingerprint = fingerprint.digest('hex');
+    caseResults.firstIndex = firstIndex;
+    caseResults.endIndex = endIndex;
     result[language] = caseResults;
     const {upstream: sources, historical: fixes, samples, ...short} = caseResults;
     console.log(JSON.stringify({language, ...short, upstreamFiles: sources.reduce((total, project) => total + project.files, 0),
