@@ -160,17 +160,26 @@ export function checkPython(original: string, path: string): Finding[] {
     const bytes = /b/i.test(text[1]);
     if (/r/i.test(text[1])) return {value: text[3], bytes};
     const escapes: Record<string, string> = {n: '\n', r: '\r', t: '\t', a: '\x07', b: '\b', f: '\f', v: '\v'};
-    if (/\\(?:[NuU]|x(?![\da-fA-F]{2}))/.test(text[3])) return;
-    const value = text[3].replace(/\\(\n|x[\da-fA-F]{2}|[0-7]{1,3}|.)/g, (match, escape: string) => {
+    const unicodeEscape = (escape: string) => /^u[\da-fA-F]{4}$|^U[\da-fA-F]{8}$/.test(escape);
+    if (!bytes && /\\(?:N|u(?![\da-fA-F]{4})|U(?![\da-fA-F]{8}))/.test(text[3])) return;
+    if (/\\x(?![\da-fA-F]{2})/.test(text[3])) return;
+    let invalid = false;
+    const value = text[3].replace(/\\(\n|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[0-7]{1,3}|.)/g, (match, escape: string) => {
       if (escape === '\n') return '';
       if (escape.startsWith('x')) return String.fromCodePoint(parseInt(escape.slice(1), 16));
+      if (!bytes && unicodeEscape(escape)) {
+        const point = parseInt(escape.slice(1), 16);
+        if (point <= 0x10ffff) return String.fromCodePoint(point);
+        invalid = true;
+        return '';
+      }
       if (/^[0-7]+$/.test(escape)) {
         const codepoint = parseInt(escape, 8);
         return String.fromCodePoint(bytes ? codepoint % 256 : codepoint);
       }
       return escapes[escape] ?? (['"', "'", '\\'].includes(escape) ? escape : match);
     });
-    return {value, bytes};
+    if (!invalid) return {value, bytes};
   }
 
   function inspectDictionary(node: Node) {
@@ -180,7 +189,12 @@ export function checkPython(original: string, path: string): Finding[] {
       if (entries[i + 1].name !== ':') continue;
       const key = ungroup(entries[i]);
       const text = literalText(key);
-      const number = constantInteger(key);
+      let number = constantInteger(key);
+      if (key.name === 'Boolean') number = read(key) === 'True' ? 1n : 0n;
+      if (number === undefined && key.name === 'Number' && !/j$/i.test(read(key))) {
+        const numeric = Number(read(key).replaceAll('_', ''));
+        if (Number.isFinite(numeric) && Number.isInteger(numeric)) number = BigInt(numeric);
+      }
       const identity = text ? (text.bytes ? 'bytes:' : 'text:') + text.value :
         number !== undefined ? 'integer:' + number : undefined;
       if (identity === undefined) continue;
@@ -337,6 +351,16 @@ export function checkPython(original: string, path: string): Finding[] {
       return;
     }
     const nodes = parts(node);
+    if (node.name === 'BinaryExpression' && nodes[1]?.name === 'is') {
+      const right = nodes[nodes[2]?.name === 'not' ? 3 : 2];
+      const literal = (operand: Node) => {
+        const value = ungroup(operand);
+        return value.name === 'Number' || value.name === 'String' || value.name === 'ContinuedString';
+      };
+      if (right && (literal(nodes[0]) || literal(right))) report(nodes[1], 'PY015', 'Value compared by identity',
+        'is checks whether two operands are the same object. Equal numeric or string values can be different objects.',
+        'Use == or != to compare values. Keep is for intentional identity checks such as is None.');
+    }
     if (node.name === 'MemberExpression') {
       const [receiver, subscript] = nodes;
       const indexParts = subscript?.name === 'Subscript' ? parts(subscript) : [];
@@ -435,11 +459,21 @@ export function checkPython(original: string, path: string): Finding[] {
     }
     if (node.name !== 'BinaryExpression') return;
     const [left, op, right] = parts(node);
-    if (!left || !op || !right || !['+', '-', '*'].includes(read(op))) return;
+    if (!left || !op || !right || !['+', '-', '*', '//', '%'].includes(read(op))) return;
     const a = constantInteger(left, depth + 1);
     const b = constantInteger(right, depth + 1);
     if (a === undefined || b === undefined || a.toString().length > 128 || b.toString().length > 128) return;
-    return read(op) === '+' ? a + b : read(op) === '-' ? a - b : a * b;
+    switch (read(op)) {
+      case '+': return a + b;
+      case '-': return a - b;
+      case '*': return a * b;
+      case '//': case '%': {
+        if (b === 0n) return;
+        const remainder = a % b;
+        const adjust = remainder !== 0n && (a < 0n) !== (b < 0n);
+        return read(op) === '//' ? a / b - (adjust ? 1n : 0n) : remainder + (adjust ? b : 0n);
+      }
+    }
   }
 
   function refine(state: Facts, name: string, nonempty: boolean) {

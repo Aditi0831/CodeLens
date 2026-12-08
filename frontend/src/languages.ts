@@ -53,6 +53,11 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     explanation: 'The new array is a distinct object. Comparing its reference with another array cannot compare their elements.',
     fix: 'Use Arrays.equals for elements or Arrays.deepEquals for nested arrays when comparing contents.',
   },
+  JAVA008: {
+    title: 'Negative array dimension',
+    explanation: 'Creating an array with a negative dimension raises NegativeArraySizeException.',
+    fix: 'Use a nonnegative length or validate the dimension before allocating the array.',
+  },
   JS004: {
     title: 'Return value lost after line break',
     explanation: 'A line break after return ends the statement. This function returns undefined and the following value is unreachable.',
@@ -82,6 +87,16 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     title: 'Grouping ends the optional chain',
     explanation: 'The grouped optional expression can evaluate to undefined. The following access or call is unconditional and can throw TypeError.',
     fix: 'Continue the optional chain with ?., or handle the missing value before using it.',
+  },
+  JS010: {
+    title: 'Duplicate object property',
+    explanation: 'The later property definition replaces an earlier definition with the same key.',
+    fix: 'Keep a single definition or use distinct property names. A getter and setter may share a name.',
+  },
+  JS011: {
+    title: 'NaN cannot match a switch case',
+    explanation: 'A switch matches case values using strict equality, and NaN is unequal to itself.',
+    fix: 'Test the switch value with Number.isNaN before the switch.',
   },
 };
 
