@@ -10,6 +10,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@lezer/cpp": "^1.1.6",
+    "@lezer/java": "^1.2.2",
+    "@lezer/javascript": "^1.5.7",
     "@lezer/python": "^1.1.21",
     "@mlc-ai/web-llm": "^0.2.89",
     "lucide-react": "^0.468.0",

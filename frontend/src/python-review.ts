@@ -293,13 +293,19 @@ export function checkPython(original: string, path: string): Finding[] {
         scanExpression(right, guard ? refine(state, guard.name, op === 'and' ? guard.nonempty : !guard.nonempty) : state);
         return;
       }
-      const name = ['/', '//', '%'].includes(op) ? lengthOf(right) : undefined;
+      const divides = ['/', '//', '%'].includes(op);
+      const name = divides ? lengthOf(right) : undefined;
       const fact = name && state.get(name);
       if (fact && isCollection(fact) && fact.state !== 'nonempty' && fact.canEmpty) {
         report(node, 'PY005', 'Division can use an empty collection',
           'If ' + name + ' is empty here, len(' + name + ') is zero and the operation raises ZeroDivisionError.',
           'Check for an empty collection before dividing. Return a documented fallback or raise a clear error.',
           '', 'Test input where the collection is empty and check that the function handles it.');
+      }
+      if (divides && isLiteralZero(right) && valueKind(first, state) !== 'text') {
+        report(node, 'PY011', 'Literal zero divisor',
+          'With a numeric left operand, this operation raises ZeroDivisionError because the divisor is zero.',
+          'Use the intended nonzero divisor or handle the zero case before performing the operation.');
       }
       if (op === '+') {
         const leftKind = valueKind(first, state);
@@ -314,6 +320,16 @@ export function checkPython(original: string, path: string): Finding[] {
       }
     }
     for (const child of nodes) scanExpression(child, state);
+  }
+
+  function isLiteralZero(node: Node): boolean {
+    while (node.name === 'ParenthesizedExpression' || node.name === 'UnaryExpression') {
+      const [first, inner, last] = parts(node);
+      if (!inner || (node.name === 'ParenthesizedExpression' ? last?.name !== ')' :
+        !first || !['+', '-'].includes(read(first)))) return false;
+      node = inner;
+    }
+    return node.name === 'Number' && Number(read(node).replaceAll('_', '')) === 0;
   }
 
   function refine(state: Facts, name: string, nonempty: boolean) {
