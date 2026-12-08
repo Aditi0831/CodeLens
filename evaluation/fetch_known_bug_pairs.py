@@ -1,6 +1,8 @@
 """Fetch before/after source for pinned, non-security bug fixes."""
 import json
 import re
+import sys
+from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -12,8 +14,13 @@ MANIFEST = Path(__file__).with_name("known-bug-commits.json")
 
 
 def fetch(url):
-    with urlopen(Request(url, headers={"User-Agent": "CodeLens-benchmark"}), timeout=30) as response:
-        return response.read().decode("utf-8-sig")
+    for attempt in range(3):
+        try:
+            with urlopen(Request(url, headers={"User-Agent": "CodeLens-benchmark"}), timeout=12) as response:
+                return response.read().decode("utf-8-sig")
+        except OSError:
+            if attempt == 2:
+                raise
 
 
 def changed_lines(patch):
@@ -53,28 +60,43 @@ def patch_sections(text):
 def fetch_fix(task):
     language, repo, pull, commit, parent = (task[field] for field in
                                            ("language", "repo", "pull", "commit", "parent"))
-    patches = patch_sections(fetch(f"https://github.com/{repo}/commit/{commit}.diff"))
     files = []
+    use_patch = len(sys.argv) == 1
+    patches = patch_sections(fetch(f"https://github.com/{repo}/commit/{commit}.diff")) if use_patch else {}
     for path in task["paths"]:
-        old, new, anchors = changed_lines(patches[path])
-        if not anchors:
-            raise ValueError(f"No change hunk for {repo}#{pull}: {path}")
-        versions = []
-        for revision, changed, side in ((parent, old, 0), (commit, new, 1)):
-            code = fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{path}")
-            versions.append({"code": code, "changed": changed, "revision": revision,
-                             "anchor": anchors[0][side]})
-        files.append({"path": path, "before": versions[0], "after": versions[1]})
+        old, new = [fetch(f"https://raw.githubusercontent.com/{repo}/{revision}/{path}")
+                    for revision in (parent, commit)]
+        before, after = [], []
+        first = None
+        if use_patch:
+            before, after, anchors = changed_lines(patches[path])
+            first = anchors[0] if anchors else None
+        else:
+            matcher = SequenceMatcher(None, old.splitlines(), new.splitlines(), autojunk=False)
+            for op, i, j, k, l in matcher.get_opcodes():
+                if op == "equal":
+                    continue
+                if first is None:
+                    first = (i + 1, k + 1)
+                before.extend(range(i + 1, j + 1))
+                after.extend(range(k + 1, l + 1))
+        if first is None:
+            continue
+        files.append({"path": path,
+                      "before": {"code": old, "changed": before, "revision": parent, "anchor": first[0]},
+                      "after": {"code": new, "changed": after, "revision": commit, "anchor": first[1]}})
     print(language, repo, pull, len(files), "changed files", flush=True)
     return {"language": language, "repo": repo, "pull": pull, "commit": commit, "files": files}
 
 
 def main():
-    tasks = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    manifest = Path(sys.argv[1]) if len(sys.argv) > 1 else MANIFEST
+    target = sys.argv[2] if len(sys.argv) > 2 else "known-bug-pairs.json"
+    tasks = json.loads(manifest.read_text(encoding="utf-8"))
     with ThreadPoolExecutor(max_workers=6) as pool:
         cases = list(pool.map(fetch_fix, tasks))
     CACHE.mkdir(parents=True, exist_ok=True)
-    (CACHE / "known-bug-pairs.json").write_text(json.dumps(cases), encoding="utf-8")
+    (CACHE / target).write_text(json.dumps(cases), encoding="utf-8")
 
 
 if __name__ == "__main__":

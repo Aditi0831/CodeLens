@@ -38,3 +38,34 @@ it('uses a direct typeof alias but keeps a warning after reassignment', () => {
   const code = 'let kind = typeof entry;\nkind = replacement;\nconst text = kind == "string";';
   expect(checkSource(code, 'probe.js', 'javascript').map(d => d.rule_id)).toEqual(['JS001']);
 });
+
+it('tracks a typeof alias past comments and drops it after an assignment in the same declaration', () => {
+  const source = 'let kind = typeof entry; // explain classification\n// another comment\nconst supported = kind === "array";';
+  expect(checkSource(source, 'probe.js', 'javascript').map(d => [d.rule_id, d.start_line])).toEqual([['JS012', 3]]);
+  const reassigned = 'let kind = typeof entry, changed = (kind = "array");\nconst supported = kind === "array";';
+  expect(checkSource(reassigned, 'probe.js', 'javascript')).toEqual([]);
+});
+
+it('resolves C++ inferred integer operands and constexpr array indexes', () => {
+  const code = 'long score(int count) {\n  const auto units = static_cast<long>(count) + 2;\n  return units / (8 - 8);\n}\n' +
+    'int pick() {\n  constexpr int index = 4;\n  return std::array<int, 4>{1, 2, 3, 4}[index];\n}';
+  expect(checkSource(code, 'probe.cpp', 'cpp').map(d => [d.rule_id, d.start_line])).toEqual([['CPP003', 3], ['CPP007', 7]]);
+  const fixed = code.replace('static_cast<long>', 'static_cast<double>').replace('index = 4', 'index = 3');
+  expect(checkSource(fixed, 'probe.cpp', 'cpp')).toEqual([]);
+});
+
+it('accepts an unsigned countdown that exits before decrementing zero', () => {
+  const loop = 'void tally() {\n  for (unsigned i = 3; i >= 0; --i) {\n    emit(i);\n    if (0 == i) { break; }\n  }\n}';
+  expect(checkSource(loop, 'probe.cpp', 'cpp')).toEqual([]);
+  expect(checkSource(loop.replace('break;', 'continue;'), 'probe.cpp', 'cpp').map(d => d.rule_id)).toEqual(['CPP004']);
+  expect(checkSource(loop.replace('if (0 == i) { break; }', 'continue;'), 'probe.cpp', 'cpp').map(d => d.rule_id)).toEqual(['CPP004']);
+});
+
+it('flags a widened mask only when it is used with a long operand in a bitwise operation', () => {
+  const code = 'class Mask {\n  private final long bits;\n  Mask(int value) { this.bits = value; }\n' +
+    '  long apply(long flags) { return flags & bits; }\n}';
+  expect(checkSource(code, 'Probe.java', 'java').map(d => [d.rule_id, d.start_line])).toEqual([['JAVA012', 3]]);
+  expect(checkSource(code.replace('= value', '= Integer.toUnsignedLong(value)'), 'Probe.java', 'java')).toEqual([]);
+  expect(checkSource(code.replace('flags & bits', 'flags + bits'), 'Probe.java', 'java')).toEqual([]);
+  expect(checkSource(code.replace('long flags)', 'long flags, long bits)'), 'Probe.java', 'java')).toEqual([]);
+});

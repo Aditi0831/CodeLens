@@ -113,6 +113,11 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     explanation: 'A switch matches case values using strict equality, and NaN is unequal to itself.',
     fix: 'Test the switch value with Number.isNaN before the switch.',
   },
+  JAVA012: {
+    title: 'Sign extension can change a widened bit mask',
+    explanation: 'Java sign-extends an int assigned to a long. A mask with bit 31 set can therefore affect the upper 32 bits when combined with a long operand.',
+    fix: 'Use Integer.toUnsignedLong(value) to keep the mask in the low 32 bits. If callers supply 64-bit masks, accept a long parameter instead.',
+  },
   JS012: {
     title: 'Impossible typeof result',
     explanation: 'The string in this comparison is not one of the values returned by typeof, so the comparison is constant.',
