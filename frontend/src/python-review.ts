@@ -191,8 +191,10 @@ export function checkPython(original: string, path: string): Finding[] {
       const text = literalText(key);
       let number = constantInteger(key);
       if (key.name === 'Boolean') number = read(key) === 'True' ? 1n : 0n;
-      if (number === undefined && key.name === 'Number' && !/j$/i.test(read(key))) {
-        const numeric = Number(read(key).replaceAll('_', ''));
+      const signedNumber = /^[+-]?(?:\d[\d_]*(?:\.[\d_]*)?|\.[\d_]+)(?:e[+-]?[\d_]+)?$/i;
+      const spelling = read(key).replace(/\s/g, '');
+      if (number === undefined && ['Number', 'UnaryExpression'].includes(key.name) && signedNumber.test(spelling)) {
+        const numeric = Number(spelling.replaceAll('_', ''));
         if (Number.isFinite(numeric) && Number.isInteger(numeric)) number = BigInt(numeric);
       }
       const identity = text ? (text.bytes ? 'bytes:' : 'text:') + text.value :
@@ -204,6 +206,27 @@ export function checkPython(original: string, path: string): Finding[] {
           'Keep one entry for this key or give the values distinct keys.');
       }
       seen.add(identity);
+    }
+  }
+
+  function inspectNextMethod(node: Node) {
+    const name = node.getChild('VariableName');
+    const body = node.getChild('Body');
+    const owner = node.parent?.name === 'DecoratedStatement' ? node.parent.parent : node.parent;
+    if (!name || read(name) !== '__next__' || !body || owner?.parent?.name !== 'ClassDefinition') return;
+    for (const statement of inScope(body)) {
+      if (statement.name !== 'TryStatement' || hasError(statement)) continue;
+      const clauses = parts(statement);
+      for (let i = 0; i + 2 < clauses.length; i++) {
+        if (clauses[i].name !== 'except' || read(clauses[i + 1]) !== 'StopIteration') continue;
+        const handler = clauses.slice(i + 2).find(part => part.name === 'Body');
+        if (!handler) continue;
+        const raised = parts(handler).find(part => part.name === 'RaiseStatement');
+        const exception = raised && parts(raised)[1];
+        if (raised && call(exception, 'EOFError') !== undefined) report(raised, 'PY016', 'Iterator raises EOFError at exhaustion',
+          'An iterator signals exhaustion with StopIteration. Replacing it with EOFError can make a for loop fail at the end of iteration.',
+          'Let StopIteration propagate from __next__. If a caller needs EOFError, translate the exception at that call site.');
+      }
     }
   }
 
@@ -228,6 +251,7 @@ export function checkPython(original: string, path: string): Finding[] {
       }
     }
     if (node.name !== 'FunctionDefinition') continue;
+    inspectNextMethod(node);
     const parameters = node.getChild('ParamList');
     const body = node.getChild('Body');
     const state: Facts = new Map();
@@ -355,7 +379,9 @@ export function checkPython(original: string, path: string): Finding[] {
       const right = nodes[nodes[2]?.name === 'not' ? 3 : 2];
       const literal = (operand: Node) => {
         const value = ungroup(operand);
-        return value.name === 'Number' || value.name === 'String' || value.name === 'ContinuedString';
+        const [op, numeric] = value.name === 'UnaryExpression' ? parts(value) : [];
+        return ['Number', 'String', 'ContinuedString'].includes(value.name) ||
+          Boolean(op && ['+', '-'].includes(read(op)) && numeric?.name === 'Number');
       };
       if (right && (literal(nodes[0]) || literal(right))) report(nodes[1], 'PY015', 'Value compared by identity',
         'is checks whether two operands are the same object. Equal numeric or string values can be different objects.',
@@ -459,7 +485,7 @@ export function checkPython(original: string, path: string): Finding[] {
     }
     if (node.name !== 'BinaryExpression') return;
     const [left, op, right] = parts(node);
-    if (!left || !op || !right || !['+', '-', '*', '//', '%'].includes(read(op))) return;
+    if (!left || !op || !right || !['+', '-', '*', '//', '%', '^', '&', '|', '<<', '>>'].includes(read(op))) return;
     const a = constantInteger(left, depth + 1);
     const b = constantInteger(right, depth + 1);
     if (a === undefined || b === undefined || a.toString().length > 128 || b.toString().length > 128) return;
@@ -467,6 +493,11 @@ export function checkPython(original: string, path: string): Finding[] {
       case '+': return a + b;
       case '-': return a - b;
       case '*': return a * b;
+      case '^': return a ^ b;
+      case '&': return a & b;
+      case '|': return a | b;
+      case '<<': return b >= 0n && b <= 128n ? a << b : undefined;
+      case '>>': return b >= 0n && b <= 128n ? a >> b : undefined;
       case '//': case '%': {
         if (b === 0n) return;
         const remainder = a % b;

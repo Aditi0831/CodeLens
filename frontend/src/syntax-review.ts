@@ -14,6 +14,7 @@ const scopeBoundary = /^(?:Switch|For|While|Do|Try)Statement$|^(?:ArrowFunction|
 const integralType = /^(?:(?:unsigned|signed)(?: (?:char|short|long|int))*|char|byte|short(?: int)?|int|long(?: long)?(?: int)?|(?:std::)?size_t)$/;
 const integerOperators = ['+', '-', '*', '/', '%', '&', '|', '^', '<<', '>>', '>>>'];
 const relationalOperators = ['<', '<=', '>', '>='];
+const typeofTags = new Set(['undefined', 'object', 'boolean', 'number', 'bigint', 'string', 'symbol', 'function']);
 
 function children(node: Node): Node[] {
   const parts: Node[] = [];
@@ -269,7 +270,7 @@ export function reviewSyntax(source: string, language: Language, report: Report)
   function inspectLiteralIndex(array: Node | undefined, index: Node | undefined) {
     if (!array || !index) return;
     const target = unwrap(array);
-    const position = integer(index);
+    const position = integer(index) ?? (language === 'cpp' ? localConstInteger(index) : undefined);
     if (position === undefined) return;
     let length: bigint | undefined;
     if (language === 'java' && target.name === 'ArrayCreationExpression') {
@@ -290,6 +291,26 @@ export function reviewSyntax(source: string, language: Language, report: Report)
     }
     if (length !== undefined && length >= 0n && (position < 0n || position >= length)) {
       report(language === 'java' ? 'JAVA006' : 'CPP007', index.from);
+    }
+  }
+
+  function localConstInteger(node: Node): bigint | undefined {
+    node = unwrap(node);
+    if (node.name !== 'Identifier') return;
+    const name = read(node);
+    let checked = 0;
+    for (let at: Node | null = node; at?.parent; at = at.parent) {
+      if (['ForStatement', 'LambdaExpression', 'FunctionDefinition'].includes(at.parent.name)) return;
+      if (at.parent.name !== 'CompoundStatement') continue;
+      for (let statement = at.prevSibling; statement && checked++ < 100; statement = statement.prevSibling) {
+        const type = declarationType(statement, name);
+        if (!type) continue;
+        if (!integralType.test(read(type)) || !statement.getChild('const')) return;
+        const declaration = statement.getChildren('InitDeclarator').find(item => item.firstChild?.name === 'Identifier' &&
+          read(item.firstChild) === name);
+        const value = declaration && children(declaration)[1];
+        return value ? integer(value) : undefined;
+      }
     }
   }
 
@@ -315,7 +336,7 @@ export function reviewSyntax(source: string, language: Language, report: Report)
       const raw = read(key);
       let canonical: string | undefined;
       if (key.name === 'PropertyDefinition' && !raw.includes('\\')) canonical = raw;
-      if (key.name === 'String' && !raw.includes('\\')) canonical = raw.slice(1, -1);
+      if (key.name === 'String') canonical = jsString(key);
       if (key.name === 'Number' && !raw.endsWith('n') && !/^0\d/.test(raw)) {
         const numeric = Number(raw.replaceAll('_', ''));
         if (!Number.isNaN(numeric)) canonical = String(numeric);
@@ -328,6 +349,23 @@ export function reviewSyntax(source: string, language: Language, report: Report)
       if ((previous & accessor) !== 0) report('JS010', key.from);
       known.set(canonical, previous | accessor);
     }
+  }
+
+  function jsString(node: Node): string | undefined {
+    if (node.name !== 'String') return;
+    const text = read(node).slice(1, -1);
+    if (!text.includes('\\')) return text;
+    // Decode common fixed-width escapes only. Legacy octal and other escapes
+    // are left to the full JavaScript parser rather than guessing a key.
+    if (/\\(?![ux]|['"\\])/.test(text)) return;
+    let known = true;
+    const value = text.replace(/\\(u[\da-fA-F]{4}|x[\da-fA-F]{2}|['"\\]|.)/g, (_, escape: string) => {
+      if (escape.length > 1) return String.fromCharCode(parseInt(escape.slice(1), 16));
+      if (['"', "'", '\\'].includes(escape)) return escape;
+      known = false;
+      return '';
+    });
+    return known ? value : undefined;
   }
 
   function droppedReturnValue(node: Node) {
@@ -349,7 +387,7 @@ export function reviewSyntax(source: string, language: Language, report: Report)
   const scopeKey = (scope: Node) => scope.name + ':' + scope.from;
   if (language === 'javascript') {
     for (const definition of walk(root)) {
-      if (definition.name !== 'VariableDefinition' || !['NaN', 'Number', 'undefined'].includes(read(definition))) continue;
+      if (definition.name !== 'VariableDefinition' || !['NaN', 'Number', 'undefined', 'globalThis'].includes(read(definition))) continue;
       let scope = definition.parent;
       const declaration = scope?.name === 'VariableDeclaration' ? scope : undefined;
       const functionScoped = Boolean(declaration?.getChild('var'));
@@ -372,7 +410,9 @@ export function reviewSyntax(source: string, language: Language, report: Report)
     if (node.name === 'VariableName') return read(node) === 'NaN' && !jsShadowed(node, 'NaN');
     if (node.name !== 'MemberExpression') return false;
     const [object, operator, property] = children(node);
-    if (object?.name !== 'VariableName' || read(object) !== 'Number' || !property || jsShadowed(node, 'Number')) return false;
+    if (object?.name !== 'VariableName' || !property) return false;
+    const objectName = read(object);
+    if (!['Number', 'globalThis'].includes(objectName) || jsShadowed(node, objectName)) return false;
     return (operator?.name === '.' && read(property) === 'NaN') ||
       (operator?.name === '[' && ['"NaN"', "'NaN'"].includes(read(property)));
   }
@@ -380,6 +420,23 @@ export function reviewSyntax(source: string, language: Language, report: Report)
   function jsNullish(node: Node) {
     return node.name === 'null' || (node.name === 'VariableName' && read(node) === 'undefined' && !jsShadowed(node, 'undefined')) ||
       (node.name === 'UnaryExpression' && children(node)[0]?.name === 'void');
+  }
+
+  function comparesTypeofAlias(operand: Node, other: Node): boolean {
+    if (operand.name !== 'VariableName' || jsString(other) === undefined) return false;
+    // Only follow an immediately preceding straight-line declaration.
+    // This avoids assuming a type after reassignment or across a branch.
+    for (let at = operand; at.parent; at = at.parent) {
+      if (at.parent.name !== 'Block' && at.parent.name !== 'Script') continue;
+      let prev = at.prevSibling;
+      while (prev && comment(prev)) prev = prev.nextSibling;
+      if (prev?.name !== 'VariableDeclaration') return false;
+      const bindings = children(prev);
+      const index = bindings.findIndex(binding => binding.name === 'VariableDefinition' && read(binding) === read(operand));
+      const value = index >= 0 && bindings[index + 1]?.name === 'Equals' ? bindings[index + 2] : undefined;
+      return value?.name === 'UnaryExpression' && children(value)[0]?.name === 'typeof';
+    }
+    return false;
   }
 
   function inspectBooleanAssignment(condition: Node | undefined) {
@@ -404,7 +461,69 @@ export function reviewSyntax(source: string, language: Language, report: Report)
     return false;
   }
 
+  function inspectJavaBounds(statement: Node, left: Node, op: string, right: Node) {
+    if (!['<=', '>='].includes(op)) return;
+    const bound = unwrap(op === '<=' ? left : right);
+    const sum = unwrap(op === '<=' ? right : left);
+    if (sum.name !== 'BinaryExpression') return;
+    if (!(bound.name === 'MethodInvocation' && /\.length\(\)$/.test(compact(bound))) &&
+        bound.name !== 'Identifier') return;
+    const [a, operator, b] = children(sum);
+    if (a?.name !== 'Identifier' || b?.name !== 'Identifier' || !operator || read(operator) !== '+' ||
+        !integerOperand(a) || !integerOperand(b)) return;
+    const method = statement.parent?.parent;
+    if (method?.name !== 'MethodDeclaration' || !method.getChild('Block')) return;
+    let trailing = statement.nextSibling;
+    while (trailing && comment(trailing)) trailing = trailing.nextSibling;
+    if (bound.name === 'MethodInvocation') {
+      const [, dot, name] = children(bound);
+      if (dot?.name !== '.' || !name) return;
+      const receiver = children(bound)[0];
+      if (!trailing || !compact(trailing).includes(compact(receiver) + '.substring(')) return;
+    } else {
+      const thenBranch = children(statement)[2];
+      if (!thenBranch || !compact(thenBranch).includes(compact(bound) + '-' + compact(a))) return;
+    }
+    report('JAVA011', operator.from);
+  }
+
+  function inspectJavaCall(node: Node) {
+    const [receiver, dot, method, list] = children(node);
+    if (!receiver || dot?.name !== '.' || !method || !list) return;
+    const args = children(list).slice(1, -1).filter(arg => arg.name !== ',');
+    if (read(method) === 'abs' && /^(?:java\.lang\.)?Math$/.test(compact(receiver)) && args.length === 1 &&
+      /^(?:java\.lang\.)?(?:Integer|Long)\.MIN_VALUE$/.test(compact(unwrap(args[0])))) {
+      report('JAVA010', args[0].from);
+    }
+    if (read(method) !== 'set' || args.length !== 2 || receiver.name !== 'Identifier') return;
+    if (args[1].name !== 'BinaryExpression') return;
+    const [end, plus, one] = children(args[1]);
+    if (end?.name !== 'Identifier' || !plus || read(plus) !== '+' || !one || integer(one) !== 1n ||
+        !integerOperand(end)) return;
+    const name = read(receiver);
+    let typedBitSet = false;
+    for (let parent = node.parent; parent; parent = parent.parent) {
+      if (parent.name === 'ClassBody' || parent.name === 'FormalParameters') {
+        typedBitSet = children(parent).some(declaration =>
+          /^(?:(?:public|private|protected|static|final)\s+)*(?:java\.util\.)?BitSet\s+/.test(read(declaration).trim()) &&
+          declaration.getChildren('VariableDeclarator').some(binding => binding.firstChild && read(binding.firstChild) === name));
+        if (typedBitSet) break;
+      }
+    }
+    if (!typedBitSet) return;
+    const boundary = read(end);
+    for (let at: Node | null = node.parent; at?.parent; at = at.parent) {
+      const conditional = at.parent;
+      if (conditional.name !== 'IfStatement') continue;
+      const [keyword, condition, thenBranch] = children(conditional);
+      if (keyword?.name !== 'if' || !condition || !thenBranch || at.from === thenBranch.from) continue;
+      if ([boundary + '==Integer.MAX_VALUE', 'Integer.MAX_VALUE==' + boundary].includes(compact(unwrap(condition)))) return;
+    }
+    report('JAVA011', plus.from);
+  }
+
   for (const node of walk(root)) {
+    if (language === 'java' && node.name === 'MethodInvocation') inspectJavaCall(node);
     if (node.name === 'ForStatement') inspectBound(node);
     if (language === 'cpp' && node.name === 'NewExpression') inspectAllocation(node);
     if ((language === 'cpp' && node.name === 'SubscriptExpression') || (language === 'java' && node.name === 'ArrayAccess')) {
@@ -460,6 +579,8 @@ export function reviewSyntax(source: string, language: Language, report: Report)
     const [left, operator, right] = children(node);
     if (!left || !operator || !right) continue;
     const op = read(operator);
+    if (language === 'java' && node.parent?.name === 'ParenthesizedExpression' &&
+        node.parent.parent?.name === 'IfStatement') inspectJavaBounds(node.parent.parent, left, op, right);
     if (language === 'javascript' && relationalOperators.includes(op)) {
       const previous = unwrap(left).getChild('CompareOp');
       if (previous && relationalOperators.includes(read(previous))) report('JS008', operator.from);
@@ -472,6 +593,10 @@ export function reviewSyntax(source: string, language: Language, report: Report)
     const loose = op === '==' || op === '!=';
     if (language === 'java' && loose) {
       if (operands.some(operand => read(operand) === 'null')) continue;
+      if (operands.some(operand => /^(?:java\.lang\.)?(?:Double|Float)\.NaN$/.test(compact(operand)))) {
+        report('JAVA009', operator.from);
+        continue;
+      }
       const strings = operands.filter(operand => javaConstantString(operand)).length;
       const freshString = operands.some(operand => operand.name === 'ObjectCreationExpression' &&
         /^new\s+(?:java\.lang\.)?String\s*\(/.test(read(operand)));
@@ -483,12 +608,17 @@ export function reviewSyntax(source: string, language: Language, report: Report)
       const fresh = operands.filter(operand => ['ArrayExpression', 'ObjectExpression', 'RegExp', 'ArrowFunction', 'FunctionExpression'].includes(operand.name)).length;
       const typeofIndex = operands.findIndex(operand => operand.name === 'UnaryExpression' && children(operand)[0]?.name === 'typeof');
       const equality = loose || op === '===' || op === '!==';
+      const typeofTag = typeofIndex >= 0 ? jsString(operands[1 - typeofIndex]) : undefined;
       if (equality && typeofIndex >= 0 && read(operands[1 - typeofIndex]) !== 'null' && jsNullish(operands[1 - typeofIndex])) {
         report('JS007', operator.from);
-      } else if (equality && operands.some(jsIsNaN)) report('JS006', operator.from);
+      } else if (equality && typeofTag !== undefined && !typeofTags.has(typeofTag)) report('JS012', operator.from);
+      else if (equality && operands.some(jsIsNaN)) report('JS006', operator.from);
       else if ((loose && fresh === 2) || (fresh > 0 && (op === '===' || op === '!=='))) report('JS005', operator.from);
       else if (loose && !operands.some(jsNullish) &&
-        !(typeofIndex >= 0 && operands[1 - typeofIndex].name === 'String')) report('JS001', operator.from);
+        !(typeofIndex >= 0 && operands[1 - typeofIndex].name === 'String') &&
+        !comparesTypeofAlias(operands[0], operands[1]) && !comparesTypeofAlias(operands[1], operands[0])) {
+        report('JS001', operator.from);
+      }
     }
   }
 }

@@ -58,6 +58,21 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     explanation: 'Creating an array with a negative dimension raises NegativeArraySizeException.',
     fix: 'Use a nonnegative length or validate the dimension before allocating the array.',
   },
+  JAVA009: {
+    title: 'Equality comparison with a NaN constant',
+    explanation: 'Floating-point NaN never compares equal, even to itself.',
+    fix: 'Use Double.isNaN or Float.isNaN when checking for a NaN value.',
+  },
+  JAVA010: {
+    title: 'Absolute value overflows for the minimum integer',
+    explanation: 'The positive magnitude of the most negative signed integer is outside the original type, so Math.abs returns the same negative value.',
+    fix: 'Handle the minimum value explicitly, or widen to a type that can represent its magnitude before taking the absolute value.',
+  },
+  JAVA011: {
+    title: 'Integer addition can overflow a range check',
+    explanation: 'An int sum can wrap before it is used as a bound. This can bypass the check or supply a negative upper limit.',
+    fix: 'Widen before adding, check the operands before adding, or use a subtraction-based bound after validating the inputs.',
+  },
   JS004: {
     title: 'Return value lost after line break',
     explanation: 'A line break after return ends the statement. This function returns undefined and the following value is unreachable.',
@@ -97,6 +112,11 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     title: 'NaN cannot match a switch case',
     explanation: 'A switch matches case values using strict equality, and NaN is unequal to itself.',
     fix: 'Test the switch value with Number.isNaN before the switch.',
+  },
+  JS012: {
+    title: 'Impossible typeof result',
+    explanation: 'The string in this comparison is not one of the values returned by typeof, so the comparison is constant.',
+    fix: 'Use a valid typeof tag or a predicate such as Array.isArray when checking a more specific type.',
   },
 };
 
