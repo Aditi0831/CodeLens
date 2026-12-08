@@ -7,10 +7,37 @@ export const languages = rules;
 export type Language = keyof typeof languages;
 export const languageOptions = Object.keys(languages) as Language[];
 
-const returnValueRule = {
-  id: 'JS004', category: 'bug', severity: 'medium', title: 'Return value lost after line break',
-  explanation: 'A line break after return ends the statement. The function returns undefined and the following object-like block is unreachable.',
-  fix: 'Put the opening { on the same line as return, or start a parenthesized expression on that line.',
+const syntaxRules: Record<string, {title: string; explanation: string; fix: string}> = {
+  CPP003: {
+    title: 'Integer division or remainder by zero',
+    explanation: 'In C++, dividing an integer by zero or taking its remainder with zero has undefined behavior.',
+    fix: 'Use the intended nonzero divisor. If zero is possible, handle it before dividing.',
+  },
+  CPP004: {
+    title: 'Unsigned countdown condition is always true',
+    explanation: 'An unsigned index is always at least zero. Decrementing it at zero wraps to the largest value, so this condition never ends the loop.',
+    fix: 'Count down with a strict positive bound, or use a signed index if you need to stop at -1.',
+  },
+  JAVA004: {
+    title: 'Boolean assignment used as a condition',
+    explanation: 'This condition assigns a boolean literal and then tests the assigned value. It can make the branch always or never run.',
+    fix: 'Test the boolean directly or use == if you intended a comparison. Make an intentional assignment explicit.',
+  },
+  JAVA005: {
+    title: 'Integer division or remainder by zero',
+    explanation: 'Java integer division and remainder by zero raise ArithmeticException.',
+    fix: 'Use the intended nonzero divisor. If zero is possible, handle it before dividing.',
+  },
+  JS004: {
+    title: 'Return value lost after line break',
+    explanation: 'A line break after return ends the statement. This function returns undefined and the following value is unreachable.',
+    fix: 'Start the return expression on the same line as return, or put its opening parenthesis on that line.',
+  },
+  JS005: {
+    title: 'Comparison with a fresh array or object',
+    explanation: 'Each literal creates a distinct object. An identity comparison cannot check the contents of an array or object.',
+    fix: 'Check the length, keys, or relevant fields. Compare against a saved reference only if identity is intended.',
+  },
 };
 
 export function detectLanguage(filename: string): Language | undefined {
@@ -30,7 +57,8 @@ export function checkSource(code: string, filename: string, language: Language):
     for (let i = 0; i < source.length; i++) if (source[i] === '\n') starts.push(i + 1);
     const findings = new Map<string, Finding>();
     reviewSyntax(source, language, (ruleId, offset, details) => {
-      const rule = ruleId === returnValueRule.id ? returnValueRule : rules.find(item => item.id === ruleId);
+      const base = rules.find(item => item.id === ruleId);
+      const rule = base ?? syntaxRules[ruleId];
       if (!rule) return;
       let low = 0;
       let high = starts.length;
@@ -43,7 +71,7 @@ export function checkSource(code: string, filename: string, language: Language):
       const id = ruleId + '-' + line;
       findings.set(id, {
         id, path: filename, start_line: line, end_line: line,
-        category: rule.category, severity: rule.severity, title: rule.title,
+        category: base?.category ?? 'bug', severity: base?.severity ?? 'medium', title: rule.title,
         explanation: details?.explanation ?? rule.explanation, suggested_fix: details?.fix ?? rule.fix,
         evidence: lines[low].trim(), rule_id: ruleId, assumptions: '',
         verification_test: '', sources: ['CodeLens syntax rules'], validation: 'evidence_matched', feedback: null,

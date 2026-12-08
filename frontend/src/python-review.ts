@@ -275,6 +275,20 @@ export function checkPython(original: string, path: string): Finding[] {
       return;
     }
     const nodes = parts(node);
+    if (node.name === 'MemberExpression') {
+      const [target, subscript] = nodes;
+      const index = subscript?.name === 'Subscript' && parts(subscript).length === 3 ?
+        numberLiteral(parts(subscript)[1], false, true) : undefined;
+      if (index !== undefined && ['ArrayExpression', 'TupleExpression'].includes(target?.name)) {
+        const entries = parts(target).slice(1, -1);
+        const length = entries.filter(entry => entry.name !== ',').length;
+        if (!entries.some(entry => entry.name === '*') && (index >= length || index < -length)) {
+          report(node, 'PY012', 'Index outside a literal sequence',
+            'This sequence has ' + length + ' elements. Accessing it at index ' + index + ' raises IndexError.',
+            'Use a valid index or check the sequence length before accessing an element.');
+        }
+      }
+    }
     if (node.name === 'ConditionalExpression') {
       const [yes,,condition,,no] = nodes;
       const guard = truthGuard(condition);
@@ -302,11 +316,7 @@ export function checkPython(original: string, path: string): Finding[] {
           'Check for an empty collection before dividing. Return a documented fallback or raise a clear error.',
           '', 'Test input where the collection is empty and check that the function handles it.');
       }
-      if (divides && isLiteralZero(right) && valueKind(first, state) !== 'text') {
-        report(node, 'PY011', 'Literal zero divisor',
-          'With a numeric left operand, this operation raises ZeroDivisionError because the divisor is zero.',
-          'Use the intended nonzero divisor or handle the zero case before performing the operation.');
-      }
+      if (divides) inspectDivisor(node, first, right, state);
       if (op === '+') {
         const leftKind = valueKind(first, state);
         const rightKind = valueKind(right, state);
@@ -322,14 +332,30 @@ export function checkPython(original: string, path: string): Finding[] {
     for (const child of nodes) scanExpression(child, state);
   }
 
-  function isLiteralZero(node: Node): boolean {
+  function numberLiteral(node: Node, allowImaginary = false, integerOnly = false): number | undefined {
+    let sign = 1;
     while (node.name === 'ParenthesizedExpression' || node.name === 'UnaryExpression') {
       const [first, inner, last] = parts(node);
       if (!inner || (node.name === 'ParenthesizedExpression' ? last?.name !== ')' :
-        !first || !['+', '-'].includes(read(first)))) return false;
+        !first || !['+', '-'].includes(read(first)))) return;
+      if (first && read(first) === '-') sign *= -1;
       node = inner;
     }
-    return node.name === 'Number' && Number(read(node).replaceAll('_', '')) === 0;
+    if (node.name !== 'Number') return;
+    const raw = read(node).replaceAll('_', '');
+    if (integerOnly && !/^(?:\d+|0x[\da-f]+|0o[0-7]+|0b[01]+)$/i.test(raw)) return;
+    const value = Number(allowImaginary ? raw.replace(/j$/i, '') : raw);
+    return Number.isNaN(value) ? undefined : sign * value;
+  }
+
+  function inspectDivisor(expression: Node, left: Node, right: Node, state: Facts) {
+    const operand = left.name === 'ParenthesizedExpression' ? parts(left)[1] : left;
+    const formatting = valueKind(left, state) === 'text' || operand?.name === 'ContinuedString' ||
+      (operand?.name === 'String' && /^(?:br?|rb)['"]/i.test(read(operand)));
+    if (formatting || numberLiteral(right, true) !== 0) return;
+    report(expression, 'PY011', 'Literal zero divisor',
+      'With compatible numeric operands, this operation raises ZeroDivisionError because the divisor is zero.',
+      'Use the intended nonzero divisor or handle the zero case before performing the operation.');
   }
 
   function refine(state: Facts, name: string, nonempty: boolean) {
@@ -442,6 +468,7 @@ export function checkPython(original: string, path: string): Finding[] {
             state.clear();
             break;
           }
+          if (['/=', '//=', '%='].includes(read(op))) inspectDivisor(statement, target, value, state);
           const name = read(target);
           const kind = valueKind(value, state);
           const [collection, subscript] = parts(value);
