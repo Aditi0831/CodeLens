@@ -38,6 +38,11 @@ const syntaxRules: Record<string, {title: string; explanation: string; fix: stri
     explanation: 'Each literal creates a distinct object. An identity comparison cannot check the contents of an array or object.',
     fix: 'Check the length, keys, or relevant fields. Compare against a saved reference only if identity is intended.',
   },
+  JS006: {
+    title: 'Equality comparison with NaN',
+    explanation: 'NaN is unequal to every value, including itself. Equality cannot determine whether a value is NaN.',
+    fix: 'Use Number.isNaN(value), or negate that check if you want to reject NaN.',
+  },
 };
 
 export function detectLanguage(filename: string): Language | undefined {

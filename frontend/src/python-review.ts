@@ -4,7 +4,7 @@ import type { Finding } from './types';
 
 type Node = NonNullable<ReturnType<typeof parser.parse>['topNode']>;
 type Collection = { state: 'empty' | 'nonempty' | 'maybe'; canEmpty: boolean };
-type ValueKind = 'number' | 'text';
+type ValueKind = 'number' | 'text' | 'bytes';
 type Fact = Collection | ValueKind;
 type Facts = Map<string, Fact>;
 
@@ -249,8 +249,9 @@ export function checkPython(original: string, path: string): Finding[] {
   function valueKind(node: Node | undefined, state: Facts, depth = 0): ValueKind | undefined {
     if (!node || depth === 16) return;
     if (node.name === 'Number') return 'number';
-    if (node.name === 'String') return /^(?:br?|rb)['"]/i.test(read(node)) ? undefined : 'text';
+    if (node.name === 'String') return /^(?:br?|rb)['"]/i.test(read(node)) ? 'bytes' : 'text';
     if (node.name === 'FormatString') return 'text';
+    if (node.name === 'ContinuedString') return valueKind(node.firstChild ?? undefined, state, depth + 1);
     if (node.name === 'VariableName') {
       const value = state.get(read(node));
       return typeof value === 'string' ? value : undefined;
@@ -276,7 +277,8 @@ export function checkPython(original: string, path: string): Finding[] {
     }
     const nodes = parts(node);
     if (node.name === 'MemberExpression') {
-      const [target, subscript] = nodes;
+      let [target, subscript] = nodes;
+      while (target?.name === 'ParenthesizedExpression' && parts(target).length === 3) target = parts(target)[1];
       const index = subscript?.name === 'Subscript' && parts(subscript).length === 3 ?
         numberLiteral(parts(subscript)[1], false, true) : undefined;
       if (index !== undefined && ['ArrayExpression', 'TupleExpression'].includes(target?.name)) {
@@ -320,7 +322,7 @@ export function checkPython(original: string, path: string): Finding[] {
       if (op === '+') {
         const leftKind = valueKind(first, state);
         const rightKind = valueKind(right, state);
-        if (leftKind && rightKind && leftKind !== rightKind) {
+        if ((leftKind === 'number' && rightKind === 'text') || (leftKind === 'text' && rightKind === 'number')) {
           report(node, 'PY007', 'String and number joined with +',
             'Adding a string and a numeric value raises TypeError in Python.',
             'Use an f-string or convert the numeric operand to text with str().',
@@ -349,13 +351,28 @@ export function checkPython(original: string, path: string): Finding[] {
   }
 
   function inspectDivisor(expression: Node, left: Node, right: Node, state: Facts) {
-    const operand = left.name === 'ParenthesizedExpression' ? parts(left)[1] : left;
-    const formatting = valueKind(left, state) === 'text' || operand?.name === 'ContinuedString' ||
-      (operand?.name === 'String' && /^(?:br?|rb)['"]/i.test(read(operand)));
-    if (formatting || numberLiteral(right, true) !== 0) return;
+    const kind = valueKind(left, state);
+    if (kind === 'text' || kind === 'bytes' || !isZero(right)) return;
     report(expression, 'PY011', 'Literal zero divisor',
       'With compatible numeric operands, this operation raises ZeroDivisionError because the divisor is zero.',
       'Use the intended nonzero divisor or handle the zero case before performing the operation.');
+  }
+
+  function isZero(node: Node): boolean {
+    if (numberLiteral(node, true) === 0) return true;
+    while (node.name === 'ParenthesizedExpression' && parts(node).length === 3) node = parts(node)[1];
+    if (node.name !== 'BinaryExpression') return false;
+    const [left, op, right] = parts(node);
+    if (!left || !op || !right) return false;
+    const a = numberLiteral(left);
+    const b = numberLiteral(right);
+    if (a === undefined || b === undefined || !Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return false;
+    switch (read(op)) {
+      case '-': return a === b;
+      case '+': return a === -b;
+      case '*': return a === 0 || b === 0;
+      default: return false;
+    }
   }
 
   function refine(state: Facts, name: string, nonempty: boolean) {
@@ -464,11 +481,11 @@ export function checkPython(original: string, path: string): Finding[] {
         case 'UpdateStatement': {
           scanExpression(statement, state);
           const [target, op, value] = nodes;
+          if (target && op && value && ['/=', '//=', '%='].includes(read(op))) inspectDivisor(statement, target, value, state);
           if (target?.name !== 'VariableName' || !op || !value) {
             state.clear();
             break;
           }
-          if (['/=', '//=', '%='].includes(read(op))) inspectDivisor(statement, target, value, state);
           const name = read(target);
           const kind = valueKind(value, state);
           const [collection, subscript] = parts(value);
